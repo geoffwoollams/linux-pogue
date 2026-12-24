@@ -37,4 +37,4 @@ https://github.com/geoffwoollams/linux-pogue"** must be kept in every copy, modi
 says where.
 
 The title bar and the menu are [pogue-overlay](https://github.com/geoffwoollams/pogue-overlay). It and the libraries used are in `upstream/`,
-as their authors have them, each under its own licence.
+as their authors have them but without parts that aren't needed, each under its own licence.
