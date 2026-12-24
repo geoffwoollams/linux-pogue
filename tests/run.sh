@@ -61,6 +61,8 @@ press 50+9 w400; echo "- open" >> "$log"; press 38 b900,500; echo "- closing" >>
 press 9 w400; echo "- closed" >> "$log"; press 38
 is "nothing gets through an open menu" "" "$(sed -n '/- open/,/- closing/p' "$log" | grep -E '^(key|button|motion)')"
 is "after it keys come again" "key 38" "$(sed -n '/- closed/,$p' "$log" | grep '^key')"
+press 50+9x1500 w400; echo "- held" >> "$log"; press 40; press 9 w400
+is "Shift+Esc held opens it once" "" "$(sed -n '/- held/,$p' "$log" | grep '^key')"
 press 50+9 w400 116 116 36 w600
 is "a screenshot" PNG "$(head -c 4 "$HOME"/Pictures/Screenshots/*.png | tail -c 3)"
 press 111 36 w600; is "standing still" T "$(ps -o stat= -p "$(playing)" | cut -c1)"

@@ -1,5 +1,5 @@
 //! A game of our own for the tests: a window that writes down, one line each, what reaches it.
-//! `game press KEY...` presses keys instead: numbers, 50+9 for two at once, w100 to wait 100 ms, b400,300 to click there.
+//! `game press KEY...` presses keys instead: numbers, 50+9 for two at once, 9x500 to hold one for 500 ms, w100 to wait 100 ms, b400,300 to click there.
 //! `game LOG [full] [stubborn] [away] [grab] [fixed] [starts] [wayland] [bad]`
 use std::io::Write;
 use x11rb::connection::Connection;
@@ -30,10 +30,12 @@ fn press(what: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             send(BUTTON_PRESS_EVENT, 1, 0, 0)?;
             send(BUTTON_RELEASE_EVENT, 1, 0, 0)?;
         } else {
-            let keys = each.split('+').map(str::parse).collect::<Result<Vec<u8>, _>>()?;
+            let (keys, held) = each.split_once('x').unwrap_or((each, "0"));
+            let keys = keys.split('+').map(str::parse).collect::<Result<Vec<u8>, _>>()?;
             for &key in &keys {
                 send(KEY_PRESS_EVENT, key, 0, 0)?;
             }
+            pause(held.parse()?);
             for &key in keys.iter().rev() {
                 send(KEY_RELEASE_EVENT, key, 0, 0)?;
             }

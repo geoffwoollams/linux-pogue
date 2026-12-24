@@ -6,6 +6,7 @@ use crate::pads::Pads;
 use pogue_overlay::menu::PadStyle;
 use pogue_overlay::overlay::{key, Action, Overlay, Spot};
 use pogue_overlay::settings::Settings;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
@@ -91,6 +92,8 @@ pub struct Desk {
     time: Timestamp,
     /// Shift+Esc seen, though the game holds the keyboard.
     raw_escape: Option<Instant>,
+    /// The keys that are down, and when each last said so: it does again and again while it is held.
+    down: HashMap<u8, u32>,
     raw_shift: bool,
     keyboard: bool,
     pointer: (i32, i32),
@@ -151,7 +154,7 @@ impl Desk {
         let mut desk = Desk {
             conn, root, atoms, looks, solid, gamescope, gnome: false, overlay, canvas: None, game: None, scale: dpi.map_or(1.0, |d| d / 96.0), started: now, pids: vec![], seen: false,
             dirty: false, closing: None, changes: None, drawn: now, focus: false, holding: false, hold_until: None, puts_itself_away: gamescope, opened: None, focus_by: None, focus_when_shown: false, time: x11rb::CURRENT_TIME,
-            raw_escape: None, raw_shift: false, keyboard, pointer: (-1, -1), look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true,
+            raw_escape: None, down: HashMap::new(), raw_shift: false, keyboard, pointer: (-1, -1), look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true,
             wishes: vec![], cursors, wanted: None,
         };
         desk.overlay.set_screenshot(true);
@@ -704,7 +707,9 @@ impl Desk {
         self.overlay.pointer_left();
     }
 
-    fn key(&mut self, code: u8, down: bool, state: u16) {
+    fn key(&mut self, code: u8, down: bool, state: u16, time: u32) {
+        let last = if down { self.down.insert(code, time) } else { self.down.remove(&code) };
+        let repeat = down && last.is_some_and(|t| time.wrapping_sub(t) < 1500);
         self.raw_escape = None;
         self.dirty = true;
         if !self.keyboard {
@@ -714,6 +719,9 @@ impl Desk {
             if self.game.is_none() || !self.overlay.has_input() && !self.focus {
                 return;
             }
+            if repeat {
+                return;
+            }
             // Shift went down before our window saw anything, and what closed the menu came up in the game's
             self.overlay.key(key::ESCAPE, false, false);
             self.overlay.key(key::LEFT_SHIFT, true, false);
@@ -721,7 +729,11 @@ impl Desk {
             self.overlay.key(key::LEFT_SHIFT, false, false);
             return;
         }
-        self.overlay.key(usb(code), down, false);
+        if down && !repeat {
+            // it may have come up where we didn't see it, as when it opened the menu
+            self.overlay.key(usb(code), false, false);
+        }
+        self.overlay.key(usb(code), down, repeat);
     }
 
     // ---- events
@@ -782,9 +794,9 @@ impl Desk {
             Event::FocusIn(_) | Event::FocusOut(_) => self.look_at_focus(pads),
             Event::KeyPress(e) => {
                 self.time = e.time;
-                self.key(e.detail, true, e.state.into());
+                self.key(e.detail, true, e.state.into(), e.time);
             }
-            Event::KeyRelease(e) => self.key(e.detail, false, e.state.into()),
+            Event::KeyRelease(e) => self.key(e.detail, false, e.state.into(), e.time),
             Event::ButtonPress(e) if is_ours(e.event) => {
                 self.time = e.time;
                 self.pointer(e.event_x, e.event_y, (e.root_x, e.root_y), Some((e.detail, true)));
@@ -800,7 +812,11 @@ impl Desk {
                 9 if self.raw_shift && self.focus && !self.overlay.has_input() => self.raw_escape = soon(40),
                 _ => {}
             },
-            Event::XinputRawKeyRelease(e) if matches!(e.detail, 50 | 62) => self.raw_shift = false,
+            Event::XinputRawKeyRelease(e) => {
+                // wherever the focus is: the key that opened the menu can come up in the game's window
+                self.down.remove(&(e.detail as u8));
+                self.raw_shift &= !matches!(e.detail, 50 | 62);
+            }
             Event::ClientMessage(e) if e.type_ == self.atoms.WM_PROTOCOLS && e.data.as_data32()[0] == self.atoms._NET_WM_PING => self.ponged = true,
             Event::RandrScreenChangeNotify(_) => self.settle = soon(300),
             _ => {}
