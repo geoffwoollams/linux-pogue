@@ -1,0 +1,115 @@
+#!/bin/bash
+# What linux-pogue does with games, tried with one of our own (game.rs) on an invisible screen without a window manager.
+# usage: tests/run.sh PROGRAM GAME    both built; needs Xvfb and mksquashfs
+# SLOWER=5 where everything takes longer, as in an emulator.
+set -u
+program=$(realpath "$1") stand_in=$(realpath "$2")
+work=$(mktemp -d)
+own=()
+over() {
+    for p in "${own[@]}"; do kill "$p" 2> /dev/null; done
+    wait 2> /dev/null; rm -rf "${work:?}"
+}
+trap over EXIT
+mkdir -m 700 "$work/run"; mkdir -p "$work/home" "$work/My Game"
+export HOME=$work/home XDG_RUNTIME_DIR=$work/run LINUX_POGUE_DATA=$work/data LANGUAGE=en LANG=C.UTF-8 DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
+unset WAYLAND_DISPLAY XAUTHORITY XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME GAMESCOPE_WAYLAND_DISPLAY
+cp "$stand_in" "$work/My Game/game.x86_64"; game=$work/My\ Game/game.x86_64 log=$work/log said=$work/said
+exec 5> "$work/number.pipe"
+Xvfb -displayfd 5 -nolisten tcp -screen 0 1280x800x24 2> /dev/null & own+=($!)
+for _ in {1..200}; do [ -s "$work/number.pipe" ] && break; sleep 0.1; done
+DISPLAY=:$(head -1 "$work/number.pipe"); export DISPLAY
+
+failed=0 count=0
+is() { # WHAT EXPECTED GOT
+    count=$((count + 1))
+    [ "$2" = "$3" ] || { failed=$((failed + 1)); printf 'FAILED %s\n  expected: %s\n  got:      %s\n' "$1" "$2" "$3"; }
+}
+nap() { sleep "$(awk "BEGIN { print $1 * ${SLOWER:-1} }")"; }
+until_() { # SECONDS COMMAND...
+    local tries=$(($1 * 20 * ${SLOWER:-1})); shift
+    while ! "$@" > /dev/null 2>&1; do tries=$((tries - 1)); [ $tries -gt 0 ] || return 1; sleep 0.05; done
+}
+has() { grep -qxF -- "$1" "$log"; }
+start() { # OPTIONS... : the game's words follow --
+    local options=() word; while [ $# -gt 0 ] && [ "$1" != -- ]; do options+=("$1"); shift; done; shift
+    rm -f "$log"
+    for word; do options+=(--arg "$word"); done
+    "$program" launch "$game" --arg "$log" "${options[@]}" > "$said" 2>&1 & pid=$!
+}
+ended() { until_ 25 stopped || { echo "still running: ${FUNCNAME[1]} ${BASH_LINENO[0]}"; pkill -9 -P $pid; kill -9 $pid; }; wait $pid; status=$?; }
+stopped() { ! kill -0 $pid; }
+press() { "$stand_in" press "$@"; nap 0.3; }
+code() { grep -oP '"code":\s*"\K[^"]+' "$said"; }
+errs() { "$program" "$@" > "$said" 2> /dev/null; code; }
+# the game's processes; an emulated one has its emulator's name first
+playing() { pgrep -af "$work/My Game/game" | grep -v ' launch ' | cut -d' ' -f1; }
+gone() { [ -z "$(playing)" ]; }
+
+# ---- starting
+start -- quits; until_ 10 has shown; is "a game is shown" 0 $?
+kill $pid; ended; is "SIGTERM ends it well" 0 $status
+is "it could save" 1 "$(grep -cx saved "$log")"
+is "its own folder" "start in $work/My Game" "$(grep '^start' "$log")"
+mkdir "$work/else"
+start --dir "$work/else" --env TEST_VALUE="a b=c" --set home=own --; until_ 10 has shown; kill $pid; ended
+is "folder, variable, home" "start in $work/else|TEST_VALUE=a b=c|HOME=$LINUX_POGUE_DATA/home" "$(grep -e ^start -e ^TEST -e ^HOME "$log" | paste -sd'|')"
+
+# ---- the menu
+start --; until_ 10 has shown; nap 0.7
+press 50+9 w400; echo "- open" >> "$log"; press 38 b900,500; echo "- closing" >> "$log"
+press 9 w400; echo "- closed" >> "$log"; press 38
+is "nothing gets through an open menu" "" "$(sed -n '/- open/,/- closing/p' "$log" | grep -E '^(key|button|motion)')"
+is "after it keys come again" "key 38" "$(sed -n '/- closed/,$p' "$log" | grep '^key')"
+press 50+9 w400 116 116 36 w600
+is "a screenshot" PNG "$(head -c 4 "$HOME"/Pictures/Screenshots/*.png | tail -c 3)"
+press 111 36 w600; is "standing still" T "$(ps -o stat= -p "$(playing)" | cut -c1)"
+kill -STOP $pid; nap 0.3; kill -CONT $pid "$(playing)"; nap 0.5
+is "the pause outlasts a stop of everything" T "$(ps -o stat= -p "$(playing)" | cut -c1)"
+press 9 w300; is "and going on" S "$(ps -o stat= -p "$(playing)" | cut -c1)"
+rm -f "$LINUX_POGUE_DATA/pause"
+press 50+9 w400 111 36 w200 116 36; until_ 10 has saved; is "quitting by the menu" 0 $?
+ended; is "and it ends well" 0 $status
+start -- full grab; until_ 10 has shown; nap 0.7
+press 50+9 w900; echo "- open" >> "$log"; press 38
+is "nor with a game that holds the keyboard" "" "$(sed -n '/- open/,$p' "$log" | grep '^key')"
+kill $pid; ended
+
+# ---- ending
+start -- starts; until_ 10 has shown; nap 0.5; kill -0 $pid; is "it stays for what a launcher started" 0 $?
+kill $pid; ended; gone; is "and ends that" "0 0" "$status $?"
+start -- stubborn; until_ 10 has shown; kill $pid; ended; gone; is "one that doesn't want to" "0 0" "$status $?"
+start -- bad; ended; is "one that fails" "1 failed" "$status $(code)"
+is "what it says is in the log" "1 1" "$(grep -c "says something" "$LINUX_POGUE_DATA/log.txt") $(grep -c "the game has ended" "$LINUX_POGUE_DATA/log.txt")"
+WAYLAND_DISPLAY=/nonexistent start -- wayland; until_ 15 has shown; is "one only for Wayland starts all the same" 0 $?
+kill $pid; ended
+
+# ---- files
+is "missing" missing "$(errs launch "$work/nothing")"
+head -c 300 "$game" > "$work/short"; is "not a program" not-a-program "$(errs info "$work/log")"
+chmod -x "$game"; is "not without being told" not-executable "$(errs launch "$game")"
+[ ! -x "$game" ]; is "and it isn't touched" 0 $?
+start --allow-run --; until_ 10 has shown; is "but then" 0 $?; kill $pid; ended
+is "its system" linux "$("$program" info "$work/My Game" | grep -oP '"system":\s*"\K[^"]+' | head -1)"
+is "a folder without games" "[] 0" "$("$program" info "$work/else" | tr -d ' \n'; echo " $?")"
+is "starting such a folder" not-a-program "$(errs launch "$work/else")"
+is "a folder" "$game" "$("$program" info "$work/My Game" | grep -oP '"path":\s*"\K[^"]+' | head -1)"
+
+app=$work/Some.AppImage; mkdir "$work/app"; cp "$game" "$work/app/AppRun"
+printf '[Desktop Entry]\nName=Some Game\nName[de]=Ein Spiel\nExec=game\nIcon=some\nX-AppImage-Version=1.2\n' > "$work/app/some.desktop"
+for how in gzip xz zstd; do
+    rm -f "$app"; mksquashfs "$work/app" "$work/app.sq" -comp $how -noappend -quiet > /dev/null 2>&1 || { echo "no $how here"; continue; }
+    # a program that ends where the picture begins, as the ones AppImages start with
+    { head -c 8 "$game"; printf 'AI\2'; head -c 32 "$game" | tail -c 21; printf '\100\0\0\0\0\0\0\0\100\0\0\0\0\0\0\0\0\0\0\0'
+        printf '\100\0\70\0\0\0\100\0\0\0\0\0'; cat "$work/app.sq"; } > "$app"
+    chmod +x "$app"
+    is "an AppImage ($how) is read" "Some Game|1.2" "$("$program" info "$app" | grep -oP '"(name|version)":\s*"\K[^"]+' | head -2 | paste -sd'|')"
+    rm -f "$log"; "$program" launch "$app" --set appimage=unpack --arg "$log" > "$said" 2>&1 & pid=$!
+    until_ 15 has shown; is "and unpacked ($how)" 0 $?; kill $pid; ended
+done
+head -c $(($(stat -c %s "$app") / 2)) "$app" > "$work/Half.AppImage"; chmod +x "$work/Half.AppImage"
+is "half an AppImage" damaged "$(errs launch "$work/Half.AppImage" --set appimage=unpack)"
+is "leaves nothing behind" "" "$(find "$LINUX_POGUE_DATA/unpacked" -maxdepth 1 -name '*Half*')"
+
+echo "$count checks, $failed failed"
+[ $failed = 0 ]
