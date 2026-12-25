@@ -256,12 +256,21 @@ pub fn picture(conn: &RustConnection, window: Window, path: &std::path::Path) ->
     let rgb: Vec<u8> = image.data.chunks_exact(4).take(width * height).flat_map(|p| [p[2], p[1], p[0]]).collect();
     std::fs::create_dir_all(path.parent().unwrap())?;
     let file = std::fs::File::options().write(true).create_new(true).open(path)?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width as u32, height as u32);
+    let done = write_png(file, width as u32, height as u32, &rgb);
+    if done.is_err() {
+        // as on a full disk: half a picture is none
+        let _ = std::fs::remove_file(path);
+    }
+    done
+}
+
+fn write_png(file: std::fs::File, width: u32, height: u32, rgb: &[u8]) -> Result<(), Fail> {
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&rgb)?;
+    writer.write_image_data(rgb)?;
     writer.finish()?;
     Ok(())
 }

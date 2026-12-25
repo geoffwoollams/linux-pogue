@@ -6,6 +6,7 @@ use crate::pads::{Pads, Players};
 use crate::saves::Home;
 use crate::{appimage, tree, Problem};
 use pogue_overlay::settings::Settings;
+use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -62,8 +63,10 @@ pub fn data_folder() -> PathBuf {
     var("XDG_DATA_HOME").filter(|p| p.is_absolute()).unwrap_or_else(|| var("HOME").unwrap_or_else(|| "/".into()).join(".local/share")).join("linux-pogue")
 }
 
-fn log(line: &str) {
-    eprintln!("linux-pogue: {line}");
+/// Never a reason to end, as eprintln! makes it when the disk is full.
+pub fn log(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "linux-pogue: {line}");
 }
 
 /// How the game is started, but for what differs between two tries.
@@ -340,8 +343,9 @@ impl Run {
 
     /// The library that wasn't found when it was started, by what the system's loader says of it.
     fn library(&self) -> Option<String> {
-        let log = std::fs::read(self.data.join("log.txt")).ok()?;
-        let log = String::from_utf8_lossy(&log[..log.len().min(1 << 16)]).into_owned();
+        let mut log = vec![];
+        std::fs::File::open(self.data.join("log.txt")).ok()?.take(1 << 16).read_to_end(&mut log).ok()?;
+        let log = String::from_utf8_lossy(&log);
         let name = log.split_once("error while loading shared libraries: ")?.1.split([':', '\n']).next()?;
         Some(name.chars().take(100).collect())
     }

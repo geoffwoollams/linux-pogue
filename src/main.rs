@@ -96,7 +96,7 @@ fn main() {
             2
         }
         Err(problem) => {
-            eprintln!("linux-pogue: {}", problem.message);
+            run::log(&problem.message);
             Json::Object(vec![("error", Json::Object(vec![("code", problem.code.into()), ("message", problem.message.into())]))]).print();
             1
         }

@@ -40,6 +40,12 @@ pub fn unpacked(path: &Path, elf: &Elf, cache: &Path) -> Result<PathBuf, Problem
         return Ok(folder);
     }
     std::fs::create_dir_all(cache).map_err(failed)?;
+    // one at a time, whichever they are: a second start of the same one then finds it unpacked
+    let turn = std::fs::File::open(cache).map_err(failed)?;
+    let _ = turn.lock();
+    if folder.is_dir() {
+        return Ok(folder);
+    }
     // what another version of the same file left, or a start that was cut short
     for old in std::fs::read_dir(cache).map_err(failed)?.flatten() {
         if old.file_name().to_string_lossy().starts_with(&ours) {
@@ -51,7 +57,7 @@ pub fn unpacked(path: &Path, elf: &Elf, cache: &Path) -> Result<PathBuf, Problem
     std::fs::create_dir(&draft).map_err(failed)?;
     if let Err(e) = squash.unpack_to(&draft).and_then(|_| std::fs::rename(&draft, &folder)) {
         let _ = std::fs::remove_dir_all(&draft);
-        // two copies at once: the other one was first
+        // where a folder can't be locked, another start may have been first
         return if folder.is_dir() { Ok(folder) } else { Err(failed(e)) };
     }
     Ok(folder)

@@ -3,6 +3,7 @@
 use crate::elf::Elf;
 use crate::engine::{self, Source};
 use crate::json::Json;
+use crate::run::log;
 use crate::squash::Squash;
 use crate::Problem;
 use std::io::Read;
@@ -244,7 +245,7 @@ fn search(folder: &Path, depth: usize, all: &mut Vec<Game>) {
         match appimage(image) {
             Ok(game) if all.len() < MOST_GAMES => all.push(game),
             Ok(_) => return,
-            Err(e) => eprintln!("linux-pogue: {}: {}", path.display(), e.message),
+            Err(e) => log(&format!("{}: {}", path.display(), e.message)),
         }
     }
     if !choices.is_empty() {

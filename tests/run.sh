@@ -111,7 +111,18 @@ for how in gzip xz zstd; do
 done
 head -c $(($(stat -c %s "$app") / 2)) "$app" > "$work/Half.AppImage"; chmod +x "$work/Half.AppImage"
 is "half an AppImage" damaged "$(errs launch "$work/Half.AppImage" --set appimage=unpack)"
-is "leaves nothing behind" "" "$(find "$LINUX_POGUE_DATA/unpacked" -maxdepth 1 -name '*Half*')"
+"$program" info "$work/Half.AppImage" > /dev/null 2> /dev/full; is "a full disk is no crash" 1 $?
+mkdir "$work/halves"; cp "$work/Half.AppImage" "$work/halves"
+is "nor for a folder" "[] 0" "$("$program" info "$work/halves" 2> /dev/full | tr -d ' \n'; echo " ${PIPESTATUS[0]}")"
+is "leaves nothing behind" "" "$(find "$LINUX_POGUE_DATA/unpacked" -maxdepth 1 -name '*-new-*')"
+
+
+rm -rf "${LINUX_POGUE_DATA:?}/unpacked"; mkdir "$work/app/many"; (cd "$work/app/many" && seq 4000 | split -l 1 -a 3)
+rm "$app.old" 2> /dev/null; head -c 64 "$app" > "$work/head"; mksquashfs "$work/app" "$work/app.many" -noappend -quiet > /dev/null 2>&1; cat "$work/head" "$work/app.many" > "$app"
+both=()
+for i in 1 2; do "$program" launch "$app" --set appimage=unpack --arg "$log.$i" > "$said.$i" 2>&1 & both+=($!); done
+for i in 1 2; do log=$log.$i; until_ 25 has shown; is "started twice at once ($i)" 0 $?; log=${log%.*}; done
+for pid in "${both[@]}"; do kill "$pid"; ended; done
 
 echo "$count checks, $failed failed"
 [ $failed = 0 ]

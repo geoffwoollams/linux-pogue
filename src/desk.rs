@@ -3,6 +3,7 @@
 //! means XWayland, since only there may a program see where another one's window is.
 use crate::canvas::{picture, Canvas, Fail, Looks, Rect};
 use crate::pads::Pads;
+use crate::run::log;
 use pogue_overlay::menu::PadStyle;
 use pogue_overlay::overlay::{key, Action, Overlay, Spot};
 use pogue_overlay::settings::Settings;
@@ -149,7 +150,7 @@ impl Desk {
                 conn.xinput_xi_select_events(root, &[mask])?;
             }
         }
-        let overlay = Overlay::new(settings, |n| std::env::var(n).ok(), Box::new(|line| eprintln!("linux-pogue: {line}")));
+        let overlay = Overlay::new(settings, |n| std::env::var(n).ok(), Box::new(log));
         let now = Instant::now();
         let mut desk = Desk {
             conn, root, atoms, looks, solid, gamescope, gnome: false, overlay, canvas: None, game: None, scale: dpi.map_or(1.0, |d| d / 96.0), started: now, pids: vec![], seen: false,
@@ -275,7 +276,7 @@ impl Desk {
             self.leave_game();
             if let Some(window) = best {
                 if let Err(e) = self.take_game(window) {
-                    eprintln!("linux-pogue: the game's window: {e}");
+                    log(&format!("the game's window: {e}"));
                 }
             }
         }
@@ -296,7 +297,7 @@ impl Desk {
         self.make_canvas()?;
         self.settle = soon(300);
         self.fit()?;
-        eprintln!("linux-pogue: the game's window is {}x{}{}", place.w, place.h, if self.game.as_ref().is_some_and(|g| g.full) { ", full screen" } else { "" });
+        log(&format!("the game's window is {}x{}{}", place.w, place.h, if self.game.as_ref().is_some_and(|g| g.full) { ", full screen" } else { "" }));
         Ok(())
     }
 
@@ -397,7 +398,7 @@ impl Desk {
         (game.place, game.full, game.hidden) = (place, full, hidden);
         if newly_hidden && self.opened.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) && !self.puts_itself_away {
             // the menu took the focus, and the game went out of the way: from now on it keeps the focus
-            eprintln!("linux-pogue: the game puts itself away without the focus: it keeps it");
+            log("the game puts itself away without the focus: it keeps it");
             self.puts_itself_away = true;
             self.activate(window);
             let _ = self.make_canvas();
@@ -564,7 +565,7 @@ impl Desk {
         if mouse && keys {
             self.hold_until = None;
         } else if due(&mut self.hold_until) {
-            eprintln!("linux-pogue: the game holds the {} and doesn't let go", if mouse { "keyboard" } else if keys { "mouse" } else { "keyboard and mouse" });
+            log(&format!("the game holds the {} and doesn't let go", if mouse { "keyboard" } else if keys { "mouse" } else { "keyboard and mouse" }));
         }
     }
 
