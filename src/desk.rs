@@ -4,7 +4,7 @@
 use crate::canvas::{picture, Canvas, Fail, Looks, Rect};
 use crate::pads::Pads;
 use crate::run::log;
-use pogue_overlay::menu::PadStyle;
+use crate::tree;
 use pogue_overlay::overlay::{key, Action, Overlay, Spot};
 use pogue_overlay::settings::Settings;
 use std::collections::HashMap;
@@ -67,13 +67,13 @@ pub struct Desk {
     solid: bool,
     gamescope: bool,
     gnome: bool,
+    /// There is a window manager.
+    managed: bool,
     overlay: Overlay,
     canvas: Option<Canvas>,
     game: Option<Game>,
     scale: f32,
     started: Instant,
-    /// Whose windows are the game's.
-    pids: Vec<i32>,
     pub seen: bool,
     dirty: bool,
     /// Until when the menu slides out.
@@ -103,6 +103,8 @@ pub struct Desk {
     settle: Option<Instant>,
     drag: Option<(i16, i16, u32)>,
     ponged: bool,
+    /// Came while something else was waited for, and is still to be looked at.
+    early: Option<Event>,
     pub wishes: Vec<Wish>,
     cursors: Option<[Cursor; 5]>,
     /// "full_screen" or "window", asked of the game's window once.
@@ -153,14 +155,15 @@ impl Desk {
         let overlay = Overlay::new(settings, |n| std::env::var(n).ok(), Box::new(log));
         let now = Instant::now();
         let mut desk = Desk {
-            conn, root, atoms, looks, solid, gamescope, gnome: false, overlay, canvas: None, game: None, scale: dpi.map_or(1.0, |d| d / 96.0), started: now, pids: vec![], seen: false,
+            conn, root, atoms, looks, solid, gamescope, gnome: false, managed: false, overlay, canvas: None, game: None, scale: dpi.map_or(1.0, |d| d / 96.0), started: now, seen: false,
             dirty: false, closing: None, changes: None, drawn: now, focus: false, holding: false, hold_until: None, puts_itself_away: gamescope, opened: None, focus_by: None, focus_when_shown: false, time: x11rb::CURRENT_TIME,
-            raw_escape: None, down: HashMap::new(), raw_shift: false, keyboard, pointer: (-1, -1), look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true,
+            raw_escape: None, down: HashMap::new(), raw_shift: false, keyboard, pointer: (-1, -1), look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true, early: None,
             wishes: vec![], cursors, wanted: None,
         };
         desk.overlay.set_screenshot(true);
         // so that the bar's height is known from the start
         desk.overlay.set_size(0, 0, desk.scale);
+        desk.look_for_manager();
         if let Some(&manager) = desk.words(root, desk.atoms._NET_SUPPORTING_WM_CHECK, AtomEnum::WINDOW).first() {
             let name = desk.conn.get_property(false, manager, desk.atoms._NET_WM_NAME, AtomEnum::ANY, 0, 64)?.reply().map(|r| r.value).unwrap_or_default();
             desk.gnome = [&b"GNOME"[..], b"Mutter"].iter().any(|n| name.starts_with(n));
@@ -193,8 +196,8 @@ impl Desk {
         self.words(window, name, AtomEnum::ATOM)
     }
 
-    fn managed(&self) -> bool {
-        !self.words(self.root, self.atoms._NET_SUPPORTING_WM_CHECK, AtomEnum::WINDOW).is_empty()
+    fn look_for_manager(&mut self) {
+        self.managed = !self.words(self.root, self.atoms._NET_SUPPORTING_WM_CHECK, AtomEnum::WINDOW).is_empty();
     }
 
     fn tell(&self, window: Window, kind: Atom, data: [u32; 5]) {
@@ -217,7 +220,7 @@ impl Desk {
     }
 
     fn active(&self) -> Option<Window> {
-        if self.managed() && !self.gamescope {
+        if self.managed && !self.gamescope {
             return self.words(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW).first().copied();
         }
         let focus = self.conn.get_input_focus().ok()?.reply().ok()?.focus;
@@ -249,13 +252,13 @@ impl Desk {
 
     /// Windows on the desktop that are the game's processes', and large enough for a game.
     fn windows(&self) -> Vec<Window> {
-        let all = if self.managed() && !self.gamescope {
+        let all = if self.managed && !self.gamescope {
             self.words(self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW)
         } else {
             self.conn.query_tree(self.root).ok().and_then(|c| c.reply().ok()).map(|t| t.children).unwrap_or_default()
         };
         let ours = self.canvas.as_ref().map(|c| c.window);
-        all.into_iter().filter(|&w| Some(w) != ours).filter(|&w| self.pid_of(w).is_some_and(|p| self.pids.contains(&p))).filter(|&w| {
+        all.into_iter().filter(|&w| Some(w) != ours).filter(|&w| self.pid_of(w).is_some_and(tree::has)).filter(|&w| {
             let about = self.conn.get_window_attributes(w).ok().and_then(|c| c.reply().ok());
             about.is_some_and(|a| a.class == WindowClass::INPUT_OUTPUT && (a.map_state == MapState::VIEWABLE || self.game.as_ref().is_some_and(|g| g.window == w && g.hidden)))
         }).collect()
@@ -307,7 +310,7 @@ impl Desk {
     /// window away for a moment to do it, and a game may take that badly.
     fn undress(&mut self) -> Result<(), Fail> {
         let Some(window) = self.game.as_ref().filter(|g| !g.full && g.dress.is_none()).map(|g| g.window) else { return Ok(()) };
-        if self.overlay.has_bar() && self.managed() {
+        if self.overlay.has_bar() && self.managed {
             let dress = self.words(window, self.atoms._MOTIF_WM_HINTS, AtomEnum::ANY);
             // what may be done with it stays as it was
             let functions = dress.first().map_or(0, |f| f & 1);
@@ -323,7 +326,7 @@ impl Desk {
             old.destroy(&self.conn);
         }
         let Some(game) = &self.game else { return Ok(()) };
-        let free = self.puts_itself_away || !self.managed();
+        let free = self.puts_itself_away || !self.managed;
         let full = game.full;
         let mut canvas = Canvas::new(&self.conn, self.root, self.looks, free, full, self.solid)?;
         let (c, a, w) = (&self.conn, &self.atoms, canvas.window);
@@ -388,7 +391,7 @@ impl Desk {
         let iconic = self.words(window, self.atoms.WM_STATE, AtomEnum::ANY).first() == Some(&3);
         let place = self.place_of(window).unwrap_or_default();
         let (whole, _) = self.screen(&place);
-        let full = self.gamescope || has(self.atoms._NET_WM_STATE_FULLSCREEN) || place.covers(&whole) || !self.managed() && place.w >= whole.w && place.h >= whole.h;
+        let full = self.gamescope || has(self.atoms._NET_WM_STATE_FULLSCREEN) || place.covers(&whole) || !self.managed && place.w >= whole.w && place.h >= whole.h;
         let hidden = iconic || has(self.atoms._NET_WM_STATE_HIDDEN);
         let maximised = has(self.atoms._NET_WM_STATE_MAXIMIZED_VERT) && !has(self.atoms._NET_WM_STATE_FULLSCREEN);
         let game = self.game.as_mut().unwrap();
@@ -484,7 +487,7 @@ impl Desk {
         self.overlay.set_size(place.w, place.h + above, self.scale);
         let bar = self.overlay.bar_height();
         let menu = self.overlay.has_input() || self.closing.is_some_and(|t| t > Instant::now());
-        let edge = if full || !resizable || bar == 0 || self.solid || !self.managed() { 0 } else { (EDGE * self.scale) as i32 };
+        let edge = if full || !resizable || bar == 0 || self.solid || !self.managed { 0 } else { (EDGE * self.scale) as i32 };
         let slid = full && !menu && self.overlay.spot(1.0, 0.0) != Spot::Picture;
         let canvas = self.canvas.as_mut().ok_or("no window")?;
         let (w, h) = (place.w, place.h + above);
@@ -523,7 +526,7 @@ impl Desk {
     // ---- the focus and the input
 
     fn activate(&self, window: Window) {
-        if self.managed() {
+        if self.managed {
             self.tell(window, self.atoms._NET_ACTIVE_WINDOW, [2, self.time, 0, 0, 0]);
         } else {
             let _ = self.conn.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME);
@@ -617,19 +620,17 @@ impl Desk {
         }
         for number in changed {
             // a controller works the menu of the game that is in front
-            if !pads.counts(number) || !self.focus && !self.overlay.has_input() {
+            if !self.focus && !self.overlay.has_input() || !pads.counts(number) {
                 continue;
             }
             let Some(pad) = pads.all.iter().find(|p| p.number == number) else { continue };
             let (buttons, x, y) = pad.state();
             if buttons != 0 {
-                let name = pad.name.to_lowercase();
-                let nintendo = ["nintendo", "joy-con", "pro controller"].iter().any(|n| name.contains(n));
-                let sony = ["sony", "playstation", "dualsense", "dualshock"].iter().any(|n| name.contains(n));
-                self.overlay.set_pad_style(if nintendo { PadStyle::Nintendo } else if sony { PadStyle::PlayStation } else { PadStyle::Xbox });
+                self.overlay.set_pad_style(pad.style);
             }
             self.overlay.pad(number, buttons, x, y);
-            self.dirty = true;
+            // while it is the game that is played, nothing of ours changes
+            self.dirty |= self.overlay.has_input();
         }
     }
 
@@ -750,6 +751,8 @@ impl Desk {
                 } else if e.atom == self.atoms._NET_ACTIVE_WINDOW {
                     self.time = e.time;
                     self.look_at_focus(pads);
+                } else if e.atom == self.atoms._NET_SUPPORTING_WM_CHECK {
+                    self.look_for_manager();
                 }
             }
             Event::PropertyNotify(e) if is_game(e.window) => {
@@ -855,12 +858,11 @@ impl Desk {
     }
 
     /// Everything there is to do now; when the next is.
-    pub fn work(&mut self, pads: &mut Pads, pids: impl Fn() -> Vec<i32>) -> Result<Option<Instant>, Fail> {
-        while let Some(event) = self.conn.poll_for_event()? {
+    pub fn work(&mut self, pads: &mut Pads) -> Result<Option<Instant>, Fail> {
+        while let Some(event) = match self.early.take() { Some(event) => Some(event), None => self.conn.poll_for_event()? } {
             self.event(event, pads)?;
         }
         if due(&mut self.look_for_windows) {
-            self.pids = pids();
             self.find_game();
             self.look_at_focus(pads);
             // without a window manager nobody tells of everything, and a game's first window may be a moment's
@@ -895,7 +897,9 @@ impl Desk {
         let over = due(&mut self.closing);
         self.fit()?;
         self.dirty |= over || due(&mut self.changes);
-        self.changes = self.overlay.next_change().map(|ms| Instant::now() + Duration::from_millis(ms.max(15)));
+        // one that is still to come isn't put off, or a stick that moves all the time would hold up what slides
+        let next = self.overlay.next_change().map(|ms| Instant::now() + Duration::from_millis(ms.max(15)));
+        self.changes = self.changes.into_iter().chain(next).min();
         let (edge, mut later) = (self.edge(), None);
         if let Some(canvas) = self.canvas.as_mut().filter(|c| c.shown && self.dirty) {
             // a mouse may tell of itself a thousand times a second
@@ -909,11 +913,16 @@ impl Desk {
             }
         }
         self.conn.flush()?;
+        // what came with an answer of the X server's has been read already, so waiting for more to read would miss it
+        self.early = self.conn.poll_for_event()?;
+        if self.early.is_some() {
+            return Ok(Some(Instant::now()));
+        }
         let mut until: Vec<Instant> = [self.look_for_windows, self.raw_escape, self.settle, self.focus_by, self.closing, self.changes, later, pads.next()].into_iter().flatten().collect();
         if self.hold_until.is_some() || waiting {
             until.push(Instant::now() + Duration::from_millis(30));
         }
-        if self.game.as_ref().is_some_and(|g| g.full && !g.hidden) && self.focus && self.overlay.has_bar() && !self.overlay.has_input() {
+        if self.game.as_ref().is_some_and(|g| g.full && !g.hidden) && self.focus && self.keyboard && self.overlay.has_bar() && !self.overlay.has_input() {
             until.push(self.look_at_pointer);
         }
         Ok(until.into_iter().min())

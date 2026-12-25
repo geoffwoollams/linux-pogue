@@ -1,6 +1,7 @@
 //! Controllers, read as the kernel gives them (evdev), so that the menu can be opened and used with them. While it is
 //! open they are kept from the game: the kernel gives their events to this program alone (EVIOCGRAB).
 use crate::json::Json;
+use pogue_overlay::menu::PadStyle;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -59,6 +60,8 @@ pub struct Pad {
     pub number: u32,
     pub guid: String,
     pub name: String,
+    /// How its buttons are drawn.
+    pub style: PadStyle,
     vendor: u16,
     product: u16,
     keys: [u8; KEYS / 8],
@@ -80,9 +83,10 @@ impl Pad {
         let mut name = [0u8; 256];
         get(&file, 0x06, &mut name);
         let name: Vec<u8> = name.into_iter().take_while(|&b| b != 0).collect();
+        let name_text = String::from_utf8_lossy(&name).into_owned();
         let n = |i: usize| u16::from_ne_bytes([id[i * 2], id[i * 2 + 1]]);
         let mut pad = Pad {
-            guid: guid(n(0), &name, n(1), n(2), n(3)), name: String::from_utf8_lossy(&name).into_owned(), vendor: n(1), product: n(2),
+            guid: guid(n(0), &name, n(1), n(2), n(3)), style: style(&name_text), name: name_text, vendor: n(1), product: n(2),
             path: path.into(), number: 0, keys: [0; KEYS / 8], sticks: [None; 4], hat: (0, 0), ours: false, file,
         };
         pad.look();
@@ -157,6 +161,18 @@ impl Pad {
 
     fn is_steams(&self) -> bool {
         (self.vendor, self.product) == (0x28de, 0x11ff)
+    }
+}
+
+fn style(name: &str) -> PadStyle {
+    let name = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    if has(&["nintendo", "joy-con", "pro controller"]) {
+        PadStyle::Nintendo
+    } else if has(&["sony", "playstation", "dualsense", "dualshock"]) {
+        PadStyle::PlayStation
+    } else {
+        PadStyle::Xbox
     }
 }
 
@@ -268,7 +284,7 @@ impl Pads {
     pub fn counts(&self, number: u32) -> bool {
         let Some(at) = self.all.iter().position(|p| p.number == number) else { return false };
         let steams = self.all.iter().any(Pad::is_steams);
-        (!steams || self.all[at].is_steams()) && self.players.has(&self.ids()[at])
+        (!steams || self.all[at].is_steams()) && (!self.players.only || self.players.has(&self.ids()[at]))
     }
 
     fn ids(&self) -> Vec<String> {
@@ -281,7 +297,7 @@ impl Pads {
     /// Keep them from the game, or give them back. Either happens only once nothing is held on one, or the game would take
     /// a button for held until it is pressed again. Returns whether some are still to change.
     pub fn keep(&mut self, ours: bool) -> bool {
-        let numbers: Vec<bool> = self.all.iter().map(|p| self.counts(p.number) || !self.players.only).collect();
+        let numbers: Vec<bool> = self.all.iter().map(|p| !self.players.only || self.counts(p.number)).collect();
         let mut waiting = false;
         for (pad, counts) in self.all.iter_mut().zip(numbers) {
             let ours = ours && counts;
@@ -290,6 +306,11 @@ impl Pads {
             }
         }
         waiting
+    }
+
+    /// All of them at once, whatever is held: nobody will look at them again.
+    pub fn give_back(&mut self) {
+        self.all.iter_mut().for_each(|pad| pad.set_ours(false));
     }
 }
 
@@ -314,6 +335,13 @@ mod tests {
         assert!(players(&["030000005e0400008e02000099996800"], true).has(&id), "read another way");
         assert!(!players(&["030000005e0400008e02000010010000#2"], true).has(&id));
         assert!(players(&["keyboard"], true).keyboard());
+    }
+
+    #[test]
+    fn styles() {
+        for (name, is) in [("Nintendo Switch Pro Controller", PadStyle::Nintendo), ("Sony Interactive Entertainment DualSense", PadStyle::PlayStation), ("Microsoft X-Box 360 pad", PadStyle::Xbox)] {
+            assert_eq!(style(name), is, "{name}");
+        }
     }
 
     #[test]

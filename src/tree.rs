@@ -32,6 +32,26 @@ pub fn all() -> Vec<i32> {
     all
 }
 
+/// Whether a process is one of them, which its parents tell. Much less to read than all of them, with a game's many threads.
+pub fn has(pid: i32) -> bool {
+    let me = std::process::id() as i32;
+    let mut at = pid;
+    for _ in 0..1000 {
+        match parent(at) {
+            Some(up) if up == me => return true,
+            Some(up) if up > 1 => at = up,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn parent(pid: i32) -> Option<i32> {
+    let about = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // the name before it can have anything in it
+    about.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
 pub fn signal(signal: i32) {
     for pid in all() {
         unsafe { libc::kill(pid, signal) };
@@ -75,6 +95,27 @@ fn busy(line: &str, tcp: bool, sockets: &HashSet<u64>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn family() {
+        // a name that looks like more of the list
+        let folder = std::env::temp_dir().join(format!("linux-pogue-family-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let odd = folder.join("a) R 1 (b");
+        std::os::unix::fs::symlink("/bin/sh", &odd).unwrap();
+        let mut child = std::process::Command::new(&odd).args(["-c", "sleep 60 & echo $!; wait"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+        let (first, second) = (child.id() as i32, line.trim().parse::<i32>().unwrap());
+        let found = [first, second].map(|p| (has(p), all().contains(&p)));
+        unsafe { libc::kill(second, libc::SIGKILL) };
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [(true, true); 2]);
+        for other in [0, 1, -1, std::process::id() as i32, std::os::unix::process::parent_id() as i32, first] {
+            assert!(!has(other), "{other}");
+        }
+    }
 
     #[test]
     fn network() {

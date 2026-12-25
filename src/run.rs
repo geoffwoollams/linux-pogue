@@ -113,7 +113,7 @@ pub fn launch(launch: Launch) -> Result<(), Problem> {
         None
     };
     let had_desk = desk.is_some();
-    let mut run = Run { signals, desk, pads: Pads::new(launch.players.clone()), data, title, first: None, status: None, ended: None, alone: None, stop: Stop::default(), paused: None, stopped: false };
+    let mut run = Run { signals, desk, pads: Pads::new(launch.players.clone()), data, title, first: None, status: None, ended: None, left: true, alone: None, stop: Stop::default(), paused: None, stopped: false };
     if let Some(desk) = &mut run.desk {
         desk.wanted = launch.options.full;
         if settings.icon.is_none() {
@@ -262,9 +262,10 @@ impl Signals {
     }
 }
 
-fn wait(files: &[RawFd], until: Instant) {
+/// Until there is something to read, or that time if there is one.
+fn wait(files: &[RawFd], until: Option<Instant>) {
     let mut fds: Vec<libc::pollfd> = files.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
-    let time = until.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as i32;
+    let time = until.map_or(-1, |t| t.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as i32);
     unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, time) };
 }
 
@@ -292,6 +293,8 @@ struct Run {
     /// How the first process ended, and when.
     status: Option<ExitStatus>,
     ended: Option<Instant>,
+    /// Something of it is still running.
+    left: bool,
     /// Since when nothing of the game is to be seen, though processes are left.
     alone: Option<Instant>,
     stop: Stop,
@@ -366,22 +369,23 @@ impl Run {
                 break;
             }
             let now = Instant::now();
-            let mut until = now + Duration::from_secs(1);
+            // what ends tells of it by itself; what stays behind, or doesn't want to go, is looked at now and then
+            let mut until = (self.ended.is_some() || self.stop.asked()).then(|| now + Duration::from_secs(1));
             if let Some(desk) = &mut self.desk {
-                match desk.work(&mut self.pads, tree::all) {
-                    Ok(next) => until = next.map_or(until, |n| n.min(until)),
+                match desk.work(&mut self.pads) {
+                    Ok(next) => until = until.into_iter().chain(next).min(),
                     Err(e) => {
                         // the game may well go on without us
                         log(&format!("the title bar and menu are gone: {e}"));
                         self.desk = None;
-                        self.pads.keep(false);
+                        self.pads.give_back();
                         self.pause(false);
                     }
                 }
             }
             for wish in self.desk.as_mut().map(|d| std::mem::take(&mut d.wishes)).unwrap_or_default() {
                 self.grant(wish);
-                until = now;
+                until = Some(now);
             }
             if self.paused.is_some_and(|t| t <= now) {
                 self.stand_still();
@@ -393,7 +397,7 @@ impl Run {
                 files.extend(self.pads.files());
             }
             let more = [self.paused, self.stop.processes.map(|t| t + FORCE), self.stop.windows.filter(|w| w.1).map(|w| w.0 + ASK)];
-            wait(&files, more.into_iter().flatten().filter(|t| *t > now).fold(until, |a, b| a.min(b)));
+            wait(&files, more.into_iter().flatten().filter(|t| *t > now).chain(until).min());
         }
         self.pause(false);
     }
@@ -403,6 +407,8 @@ impl Run {
             let mut status = 0;
             let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
             if pid <= 0 {
+                // one whose parent has ended is this program's child, so without children there is nobody
+                self.left = pid == 0;
                 return;
             }
             if Some(pid) == self.first {
@@ -416,7 +422,7 @@ impl Run {
         if self.ended.is_none() {
             return false;
         }
-        if tree::all().is_empty() {
+        if !self.left {
             return true;
         }
         // a game's helpers may stay for ever; a start script's game may take long to show itself

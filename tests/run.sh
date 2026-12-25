@@ -45,8 +45,9 @@ errs() { "$program" "$@" > "$said" 2> /dev/null; code; }
 # the game's processes; an emulated one has its emulator's name first
 playing() { pgrep -af "$work/My Game/game" | grep -v ' launch ' | cut -d' ' -f1; }
 gone() { [ -z "$(playing)" ]; }
-# what the program has read from files so far
+# what the program has read from files so far, and how often it has gone to sleep
 read_so_far() { awk '/^rchar/ { print $2 }' "/proc/$pid/io"; }
+slept() { awk '/^voluntary/ { print $2 }' "/proc/$pid/status"; }
 
 # ---- starting
 start -- quits; until_ 10 has shown; is "a game is shown" 0 $?
@@ -85,6 +86,9 @@ is "a menu over a window" "" "$(grep 'key 38' "$log")"
 before=$(read_so_far); press m300,300 m310,310 m320,320 m330,330 m340,340 m350,350 m360,360 m370,370
 [ $(($(read_so_far) - before)) -lt $((4 * $(stat -c %s "$icon"))) ]; is "an open menu isn't made anew for each move of the mouse" 0 $?
 kill $pid; ended
+start --set window_system=any --; until_ 10 has shown; nap 0.5
+before=$(slept); nap 2.5; is "without a bar it sleeps while the game runs" "$before" "$(slept)"
+kill $pid; ended; is "and still ends it" 0 $status
 
 # ---- ending
 start -- starts; until_ 10 has shown; nap 0.5; kill -0 $pid; is "it stays for what a launcher started" 0 $?
