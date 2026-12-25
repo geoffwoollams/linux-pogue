@@ -19,14 +19,10 @@ pub struct Elf {
 
 impl Elf {
     pub fn read(path: &Path) -> Option<Elf> {
-        let file = File::open(path).ok()?;
-        if !file.metadata().ok()?.is_file() {
-            return None;
-        }
-        Self::of(&file)
+        Self::of(&crate::engine::open(path)?)
     }
 
-    fn of(file: &File) -> Option<Elf> {
+    pub fn of(file: &File) -> Option<Elf> {
         let mut head = [0u8; 64];
         file.read_exact_at(&mut head, 0).ok()?;
         if &head[..4] != b"\x7fELF" || !matches!(head[4], 1 | 2) || !matches!(head[5], 1 | 2) {

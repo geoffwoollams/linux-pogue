@@ -5,6 +5,7 @@ use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 const META: usize = 8192;
 const NONE: u32 = u32::MAX;
@@ -47,7 +48,7 @@ pub struct Squash {
     directories: u64,
     fragments: Vec<(u64, u32)>,
     /// The last metadata block and the last fragment unpacked, as most are read several times in turn.
-    meta: std::cell::RefCell<(u64, Vec<u8>, u64)>,
+    meta: std::cell::RefCell<(u64, Rc<Vec<u8>>, u64)>,
     fragment: std::cell::RefCell<(u32, Vec<u8>)>,
 }
 
@@ -66,6 +67,12 @@ pub struct Node {
     pub kind: Kind,
 }
 
+impl Node {
+    pub fn file_size(&self) -> Option<u64> {
+        if let Kind::File { size, .. } = self.kind { Some(size) } else { None }
+    }
+}
+
 impl Squash {
     /// `start` is where it begins in the file.
     pub fn open(path: &Path, start: u64) -> Result<Squash> {
@@ -82,7 +89,7 @@ impl Squash {
         }
         let mut squash = Squash {
             file, start, size, block, packing: u16_at(&head, 20)?, root: u64_at(&head, 32)?, inodes: u64_at(&head, 64)?,
-            directories: u64_at(&head, 72)?, fragments: vec![], meta: (u64::MAX, vec![], 0).into(), fragment: (NONE, vec![]).into(),
+            directories: u64_at(&head, 72)?, fragments: vec![], meta: (u64::MAX, Rc::default(), 0).into(), fragment: (NONE, vec![]).into(),
         };
         let count = u32_at(&head, 16)? as usize;
         if count > MOST_ENTRIES {
@@ -109,7 +116,7 @@ impl Squash {
     }
 
     fn unpack(&self, packed: &[u8], most: usize) -> Result<Vec<u8>> {
-        let mut out = vec![];
+        let mut out = Vec::with_capacity(most + 1);
         let limit = most as u64 + 1;
         match self.packing {
             1 => flate2::read::ZlibDecoder::new(packed).take(limit).read_to_end(&mut out)?,
@@ -124,7 +131,7 @@ impl Squash {
     }
 
     /// The metadata block at a place, and the place of the next.
-    fn metadata(&self, at: u64) -> Result<(Vec<u8>, u64)> {
+    fn metadata(&self, at: u64) -> Result<(Rc<Vec<u8>>, u64)> {
         {
             let kept = self.meta.borrow();
             if kept.0 == at {
@@ -134,7 +141,7 @@ impl Squash {
         let head = u16_at(&self.raw(at, 2)?, 0)?;
         let size = head & 0x7fff;
         let data = self.raw(at + 2, size)?;
-        let data = if head & 0x8000 != 0 { data } else { self.unpack(&data, META)? };
+        let data = Rc::new(if head & 0x8000 != 0 { data } else { self.unpack(&data, META)? });
         let next = at + 2 + size as u64;
         *self.meta.borrow_mut() = (at, data.clone(), next);
         Ok((data, next))
@@ -240,36 +247,60 @@ impl Squash {
         let Kind::File { start, size, fragment, offset, blocks } = &node.kind else { return Err(bad("not a file")) };
         let (mut at, mut left) = (*start, *size);
         for &packed in blocks {
-            let whole = left.min(self.block as u64) as usize;
+            let data = self.block_at(at, packed, left)?;
+            out.write_all(&data)?;
+            at += u64::from(packed & 0xff_ffff);
+            left -= data.len() as u64;
+        }
+        if left > 0 {
+            out.write_all(&self.end(*fragment, *offset, left)?)?;
+        }
+        Ok(())
+    }
+
+    /// One block of a file of which `left` bytes begin there.
+    fn block_at(&self, at: u64, packed: u32, left: u64) -> Result<Vec<u8>> {
+        let whole = left.min(self.block as u64) as usize;
+        let on_disk = (packed & 0xff_ffff) as usize;
+        if on_disk > self.block {
+            return Err(bad("a part is too large"));
+        }
+        let mut data = if on_disk == 0 { vec![0; whole] } else { self.raw(at, on_disk)? };
+        if on_disk != 0 && packed & 1 << 24 == 0 {
+            data = self.unpack(&data, self.block)?;
+        }
+        if data.len() != whole {
+            return Err(bad("a part of the wrong size"));
+        }
+        Ok(data)
+    }
+
+    /// The end of a file, which shares a block with those of others.
+    fn end(&self, fragment: u32, offset: usize, left: u64) -> Result<Vec<u8>> {
+        let mut kept = self.fragment.borrow_mut();
+        if kept.0 != fragment {
+            let &(at, packed) = self.fragments.get(fragment as usize).ok_or_else(|| bad("an end that isn't there"))?;
             let on_disk = (packed & 0xff_ffff) as usize;
             if on_disk > self.block {
                 return Err(bad("a part is too large"));
             }
-            let mut data = if on_disk == 0 { vec![0; whole] } else { self.raw(at, on_disk)? };
-            if on_disk != 0 && packed & 1 << 24 == 0 {
-                data = self.unpack(&data, self.block)?;
-            }
-            if data.len() != whole {
-                return Err(bad("a part of the wrong size"));
-            }
-            out.write_all(&data)?;
-            at += on_disk as u64;
-            left -= whole as u64;
+            let data = self.raw(at, on_disk)?;
+            *kept = (fragment, if packed & 1 << 24 != 0 { data } else { self.unpack(&data, self.block)? });
         }
-        if left > 0 {
-            let mut kept = self.fragment.borrow_mut();
-            if kept.0 != *fragment {
-                let &(at, packed) = self.fragments.get(*fragment as usize).ok_or_else(|| bad("an end that isn't there"))?;
-                let on_disk = (packed & 0xff_ffff) as usize;
-                if on_disk > self.block {
-                    return Err(bad("a part is too large"));
-                }
-                let data = self.raw(at, on_disk)?;
-                *kept = (*fragment, if packed & 1 << 24 != 0 { data } else { self.unpack(&data, self.block)? });
-            }
-            out.write_all(kept.1.get(*offset..*offset + left as usize).ok_or_else(|| bad("an end that isn't there"))?)?;
-        }
-        Ok(())
+        Ok(kept.1.get(offset..offset + left as usize).ok_or_else(|| bad("an end that isn't there"))?.to_vec())
+    }
+
+    /// The part of a file that has the byte at `place`, and where that part begins.
+    pub fn part(&self, node: &Node, place: u64) -> Result<(u64, Vec<u8>)> {
+        let Kind::File { start, size, fragment, offset, blocks } = &node.kind else { return Err(bad("not a file")) };
+        let block = self.block as u64;
+        let (index, from) = ((place / block) as usize, place / block * block);
+        let left = size.checked_sub(from).filter(|&l| l > 0).ok_or_else(|| bad("a place outside a file"))?;
+        let data = match blocks.get(index) {
+            Some(&packed) => self.block_at(start + blocks[..index].iter().map(|b| u64::from(b & 0xff_ffff)).sum::<u64>(), packed, left)?,
+            None => self.end(*fragment, *offset, left)?,
+        };
+        Ok((from, data))
     }
 
     /// The entry at a path, through links that stay inside.
@@ -303,7 +334,7 @@ impl Squash {
     /// A file's contents, if it is there and not larger than `most`.
     pub fn file(&self, path: &Path, most: u64) -> Result<Option<Vec<u8>>> {
         let Some(node) = self.find(path)? else { return Ok(None) };
-        let Kind::File { size, .. } = node.kind else { return Ok(None) };
+        let Some(size) = node.file_size() else { return Ok(None) };
         if size > most {
             return Ok(None);
         }
@@ -340,10 +371,8 @@ impl Squash {
                 Kind::File { size, .. } => {
                     left.bytes = left.bytes.checked_sub(*size).ok_or_else(|| Error::from(ErrorKind::StorageFull))?;
                     // new, so never through a link
-                    let file = File::options().write(true).create_new(true).mode(node.mode & 0o755 | 0o600).open(&path)?;
-                    let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
-                    self.write_to(&node, &mut out)?;
-                    out.flush()?;
+                    let mut file = File::options().write(true).create_new(true).mode(node.mode & 0o755 | 0o600).open(&path)?;
+                    self.write_to(&node, &mut file)?;
                 }
                 Kind::Link(to) => std::os::unix::fs::symlink(to, &path)?,
                 Kind::Other => {}

@@ -1,42 +1,85 @@
 //! What a game was made with, where that says something about its name or where its saves are.
 use crate::elf::Elf;
-use crate::squash::Squash;
+use crate::squash::{Node, Squash};
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// A file, or one out of an AppImage.
-pub enum Source {
-    File(File, u64),
+/// How much of a file is read at once.
+const PART: u64 = 16 << 10;
+
+/// A file, or one out of an AppImage, of which only the parts that are looked at are read.
+pub struct Source<'a> {
+    place: Place<'a>,
+    size: u64,
+    /// The part read last, and where it is: lists are read in small steps.
+    kept: RefCell<(u64, Vec<u8>)>,
+}
+
+enum Place<'a> {
+    File(File),
+    Inside(&'a Squash, Node),
+    #[cfg(test)]
     Memory(Vec<u8>),
 }
 
-impl Source {
-    pub fn open(path: &Path) -> Option<Source> {
-        let file = File::open(path).ok()?;
-        let about = file.metadata().ok()?;
-        about.is_file().then_some(Source::File(file, about.len()))
+impl<'a> Source<'a> {
+    fn new(place: Place<'a>, size: u64) -> Source<'a> {
+        Source { place, size, kept: (0, vec![]).into() }
+    }
+
+    pub fn open(path: &Path) -> Option<Source<'static>> {
+        let file = open(path)?;
+        let size = file.metadata().ok()?.len();
+        Some(Source::new(Place::File(file), size))
+    }
+
+    /// None if there is no such file.
+    pub fn inside(squash: &'a Squash, path: &Path) -> Option<Source<'a>> {
+        let node = squash.find(path).ok()??;
+        let size = node.file_size()?;
+        Some(Source::new(Place::Inside(squash, node), size))
     }
 
     pub fn size(&self) -> u64 {
-        match self {
-            Source::File(_, size) => *size,
-            Source::Memory(data) => data.len() as u64,
-        }
+        self.size
     }
 
-    pub fn at(&self, at: u64, size: usize) -> Option<Vec<u8>> {
-        if at.checked_add(size as u64)? > self.size() {
+    pub fn at(&self, mut at: u64, size: usize) -> Option<Vec<u8>> {
+        if at.checked_add(size as u64)? > self.size {
             return None;
         }
-        match self {
-            Source::File(file, _) => {
-                let mut data = vec![0; size];
+        let mut data = Vec::with_capacity(size);
+        let mut kept = self.kept.borrow_mut();
+        while data.len() < size {
+            let within = at.checked_sub(kept.0).filter(|&w| w < kept.1.len() as u64);
+            let Some(within) = within else {
+                *kept = self.part(at)?;
+                // it has to have that place, or this would go on for ever
+                at.checked_sub(kept.0).filter(|&w| w < kept.1.len() as u64)?;
+                continue;
+            };
+            let part = &kept.1[within as usize..];
+            let part = &part[..part.len().min(size - data.len())];
+            data.extend_from_slice(part);
+            at += part.len() as u64;
+        }
+        Some(data)
+    }
+
+    /// Some of it around a place, and where that begins.
+    fn part(&self, at: u64) -> Option<(u64, Vec<u8>)> {
+        match &self.place {
+            Place::File(file) => {
+                let mut data = vec![0; PART.min(self.size - at) as usize];
                 file.read_exact_at(&mut data, at).ok()?;
-                Some(data)
+                Some((at, data))
             }
-            Source::Memory(data) => Some(data[at as usize..at as usize + size].to_vec()),
+            Place::Inside(squash, node) => squash.part(node, at).ok(),
+            #[cfg(test)]
+            Place::Memory(data) => Some((0, data.clone())),
         }
     }
 
@@ -45,14 +88,23 @@ impl Source {
     }
 }
 
+/// A plain file, for reading. Anything else is left alone: a pipe would be waited for without end.
+pub fn open(path: &Path) -> Option<File> {
+    let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+/// All of a file that isn't larger than `most`.
+pub fn whole(path: &Path, most: u64) -> Option<Vec<u8>> {
+    let mut data = vec![];
+    open(path)?.take(most + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= most).then_some(data)
+}
+
 /// A small text file.
 pub fn text(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
     let mut data = vec![];
-    file.take(1 << 20).read_to_end(&mut data).ok()?;
+    open(path)?.take(1 << 20).read_to_end(&mut data).ok()?;
     Some(String::from_utf8_lossy(&data).into_owned())
 }
 
@@ -271,7 +323,7 @@ pub fn renpy_folder(game: &Path, saves: &Path) -> Option<String> {
     if game.join("options.rpy").exists() {
         return renpy_option(game, "config.save_directory").filter(|f| plain(f));
     }
-    let data = std::fs::read(game.join("options.rpyc")).ok().filter(|d| d.len() < 16 << 20)?;
+    let data = whole(&game.join("options.rpyc"), 16 << 20)?;
     let mut found = renpy_texts(&data)?;
     found.retain(|f| plain(f));
     found.dedup();
@@ -358,9 +410,30 @@ mod tests {
     }
 
     #[test]
+    fn parts_of_a_file() {
+        let path = std::env::temp_dir().join(format!("linux-pogue-parts-{}", std::process::id()));
+        let all: Vec<u8> = (0..PART as u32 * 3 + 77).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &all).unwrap();
+        let source = Source::open(&path).unwrap();
+        for (at, size) in [(0, 4), (3, 9), (PART as usize - 2, 5), (PART as usize - 1, PART as usize * 2 + 9), (1, 1), (all.len() - 3, 3), (0, all.len()), (all.len(), 0)] {
+            assert_eq!(source.at(at as u64, size).as_deref(), Some(&all[at..at + size]), "{at} {size}");
+        }
+        assert!(source.at(all.len() as u64 - 3, 4).is_none() && source.at(u64::MAX, 2).is_none());
+        // it became shorter meanwhile
+        File::options().write(true).open(&path).unwrap().set_len(10).unwrap();
+        assert!(source.at(PART * 2, 4).is_none());
+        assert!(whole(&path, 9).is_none() && whole(&path, 10).is_some_and(|d| d == all[..10]));
+        std::fs::remove_file(&path).unwrap();
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(whole(&path, 9).is_none() && text(&path).is_none() && Source::open(&path).is_none(), "a pipe isn't waited for");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn damaged_data_is_no_game() {
         for data in [&b"GDPC"[..], b"GDPC\x02\0\0\0", b"PK\x05\x06", b"", b"GDPC\x03\0\0\0\x04\0\0\0\0\0\0\0\0\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"] {
-            let source = Source::Memory(data.to_vec());
+            let source = Source::new(Place::Memory(data.to_vec()), data.len() as u64);
             assert!(godot(&source, 0).is_none() && !is_love(&source));
         }
         assert!(godot_project(b"ECFG\xff\xff\xff\xff\xff\xff\xff\xff").is_none());

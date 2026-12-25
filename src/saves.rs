@@ -77,7 +77,7 @@ fn inside(path: &Path, home: &Home) -> Vec<PathBuf> {
         for folder in ["usr/bin", "", "bin"] {
             let folder = Path::new(folder);
             for file in [name.clone(), format!("{name}.pck")] {
-                let Some(source) = squash.file(&folder.join(file), 600 << 20).ok().flatten().map(Source::Memory) else { continue };
+                let Some(source) = Source::inside(&squash, &folder.join(file)) else { continue };
                 if let Some(start) = engine::godot_data(&source, None) {
                     return Some(home.data.join(engine::godot(&source, start)?.folder?));
                 }

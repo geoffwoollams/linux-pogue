@@ -108,10 +108,22 @@ start --allow-run --; until_ 10 has shown; is "but then" 0 $?; kill $pid; ended
 is "its system" linux "$("$program" info "$work/My Game" | grep -oP '"system":\s*"\K[^"]+' | head -1)"
 is "a folder without games" "[] 0" "$("$program" info "$work/else" | tr -d ' \n'; echo " $?")"
 is "starting such a folder" not-a-program "$(errs launch "$work/else")"
+mkfifo "$work/pipe"; is "nor a pipe" not-a-program "$(timeout 20 "$program" info "$work/pipe" 2> /dev/null | grep -oP '"code":\s*"\K[^"]+')"
 is "a folder" "$game" "$("$program" info "$work/My Game" | grep -oP '"path":\s*"\K[^"]+' | head -1)"
+
+mkdir "$work/odd" && cp "$game" "$work/odd/game" && mkfifo "$work/odd/icon.png" "$work/odd/gameinfo"
+is "pipes in a folder aren't waited for" "$work/odd/game" "$(timeout 20 "$program" info "$work/odd" --icons "$work/icons" | grep -oP '"path":\s*"\K[^"]+' | head -1)"
 
 app=$work/Some.AppImage; mkdir "$work/app"; cp "$game" "$work/app/AppRun"
 printf '[Desktop Entry]\nName=Some Game\nName[de]=Ein Spiel\nExec=game\nIcon=some\nX-AppImage-Version=1.2\n' > "$work/app/some.desktop"
+# a Godot game joined to its program, in the middle of which a part of the file system ends
+le() { local n=$1 i; for ((i = 0; i < $2; i++)); do printf "\\x$(printf %02x $((n >> (8 * i) & 255)))"; done; }
+text() { le ${#1} 4; printf %s "$1"; }
+mkdir -p "$work/app/usr/bin"
+{ printf ECFG; le 1 4; text application/config/name; le 13 4; le 4 4; text Boxes; } > "$work/project"
+ahead=$((2 * 131072 - 50)) size=$(stat -c %s "$work/project")
+{ head -c $ahead /dev/urandom; printf GDPC; le 1 4; head -c 76 /dev/zero; le 1 4; text res://project.binary; le $((ahead + 146)) 8; le "$size" 8; head -c 16 /dev/zero
+    head -c 2 /dev/zero; cat "$work/project"; le $((146 + size)) 8; printf GDPC; } > "$work/app/usr/bin/game"
 for how in gzip xz zstd; do
     rm -f "$app"; mksquashfs "$work/app" "$work/app.sq" -comp $how -noappend -quiet > /dev/null 2>&1 || { echo "no $how here"; continue; }
     # a program that ends where the picture begins, as the ones AppImages start with
@@ -121,6 +133,8 @@ for how in gzip xz zstd; do
     is "an AppImage ($how) is read" "Some Game|1.2" "$("$program" info "$app" | grep -oP '"(name|version)":\s*"\K[^"]+' | head -2 | paste -sd'|')"
     rm -f "$log"; "$program" launch "$app" --set appimage=unpack --arg "$log" > "$said" 2>&1 & pid=$!
     until_ 15 has shown; is "and unpacked ($how)" 0 $?; kill $pid; ended
+    cmp -s "$work/app/usr/bin/game" "$(ls -d "$LINUX_POGUE_DATA"/unpacked/*/usr/bin/game | head -1)"; is "as it was ($how)" 0 $?
+    is "where it saves ($how)" .local/share/godot/app_userdata/Boxes "$("$program" saves "$app" | grep -oP 'godot[^"]*' | sed 's|^|.local/share/|')"
 done
 head -c $(($(stat -c %s "$app") / 2)) "$app" > "$work/Half.AppImage"; chmod +x "$work/Half.AppImage"
 is "half an AppImage" damaged "$(errs launch "$work/Half.AppImage" --set appimage=unpack)"

@@ -115,7 +115,7 @@ impl Game {
     pub fn write_icon(&self, folder: &Path) -> Option<PathBuf> {
         let data = match &self.icon {
             Icon::None => return None,
-            Icon::File(path) => std::fs::read(path).ok()?,
+            Icon::File(path) => engine::whole(path, 32 << 20)?,
             Icon::Data(data) => data.clone(),
         };
         let path = folder.join(format!("{}.{}", self.id(), picture(&data)?));
@@ -195,7 +195,8 @@ pub fn games(path: &Path) -> Result<Vec<Game>, Problem> {
 
 fn why_not(path: &Path) -> Problem {
     let mut head = [0; 4];
-    let read = std::fs::File::open(path).and_then(|mut f| f.read(&mut head));
+    // (a pipe would be waited for without end)
+    let read = if !path.is_file() { Ok(0) } else { std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) };
     if let Err(e) = read {
         return Problem::new("missing", format!("{}: {e}", path.display()));
     }
@@ -214,9 +215,10 @@ fn choice(path: &Path) -> Option<Choice> {
     let executable = about.permissions().mode() & 0o111 != 0;
     let base = Choice { path: path.into(), kind: Kind::Program, cpu: "", runs_here: true, executable, size: about.len() };
     let mut head = [0; 4];
-    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    let mut file = engine::open(path)?;
+    file.read_exact(&mut head).ok()?;
     if &head == b"\x7fELF" {
-        let elf = Elf::read(path)?;
+        let elf = Elf::of(&file)?;
         let kind = if elf.appimage > 0 { Kind::AppImage } else { Kind::Program };
         return (elf.program || elf.appimage > 0).then(|| Choice { kind, cpu: elf.cpu, runs_here: elf.runs_here(), ..base });
     }
@@ -257,7 +259,7 @@ fn search(folder: &Path, depth: usize, all: &mut Vec<Game>) {
     if depth >= 3 {
         return;
     }
-    for (_, path) in entries(folder).into_iter().filter(|(name, path)| !name.starts_with('.') && path.is_dir() && !path.is_symlink()) {
+    for (_, path, _) in entries(folder).into_iter().filter(|(name, _, is_folder)| *is_folder && !name.starts_with('.')) {
         if all.len() >= MOST_GAMES {
             return;
         }
@@ -265,21 +267,22 @@ fn search(folder: &Path, depth: usize, all: &mut Vec<Game>) {
     }
 }
 
-fn entries(folder: &Path) -> Vec<(String, PathBuf)> {
+/// Names, paths, and whether each is a folder itself: a link to one isn't.
+fn entries(folder: &Path) -> Vec<(String, PathBuf, bool)> {
     let mut all: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).take(MOST_FILES).collect();
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).take(MOST_FILES).collect();
     all.sort();
     all
 }
 
 fn programs(folder: &Path, depth: usize, count: &mut usize, found: &mut Vec<Choice>) {
-    for (name, path) in entries(folder) {
+    for (name, path, is_folder) in entries(folder) {
         *count += 1;
         if *count > MOST_FILES {
             return;
         }
-        if path.is_dir() {
-            if depth < 3 && holds_programs(&name) && !path.is_symlink() {
+        if is_folder {
+            if depth < 3 && holds_programs(&name) {
                 programs(&path, depth + 1, count, found);
             }
         } else if !name.contains(".so") {
@@ -425,7 +428,7 @@ fn beside(folder: &Path, name: &str) -> Icon {
     let letters = |t: &str| t.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let name = letters(name);
     let mut best: Option<(i32, PathBuf)> = None;
-    for (file, path) in entries(folder) {
+    for (file, path, _) in entries(folder) {
         let Some((stem, end)) = file.rsplit_once('.') else { continue };
         if !matches!(end.to_ascii_lowercase().as_str(), "png" | "svg" | "jpg") {
             continue;
