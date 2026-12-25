@@ -1,6 +1,7 @@
 //! The window the title bar and the menu are drawn in: one of its own, above the game's. The game's window isn't touched
 //! by it, so where nothing of ours is seen the game draws as if this program weren't there.
 use pogue_overlay::overlay::{Layer, LayerId, Overlay};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::render::{self, ConnectionExt as _, CreatePictureAux, PictOp, Picture, Pictformat, Transform};
@@ -232,17 +233,26 @@ impl Canvas {
             let mut y = top as usize;
             while y < bottom as usize {
                 let count = rows.min(bottom as usize - y);
-                let mut data = Vec::with_capacity(count * width * 4);
-                for row in y..y + count {
-                    let start = row * canvas.width as usize + x as usize;
-                    data.extend(canvas.pixels[start..start + width].iter().flat_map(|p| p.to_le_bytes()));
-                }
-                conn.put_image(ImageFormat::Z_PIXMAP, texture.pixmap, self.gc, width as u16, count as u16, x as i16, y as i16, 0, 32, &data)?;
+                let row = |y: usize| &canvas.pixels[y * canvas.width as usize + x as usize..][..width];
+                // whole rows follow each other as they are
+                let data = if width == canvas.width as usize {
+                    Cow::Borrowed(&canvas.pixels[y * width..(y + count) * width])
+                } else {
+                    Cow::Owned((y..y + count).flat_map(row).copied().collect())
+                };
+                conn.put_image(ImageFormat::Z_PIXMAP, texture.pixmap, self.gc, width as u16, count as u16, x as i16, y as i16, 0, 32, bytes(&data))?;
                 y += count;
             }
         }
         Ok(texture.picture)
     }
+}
+
+/// Pixels as they are sent: the lowest byte first, which is how they are here too.
+fn bytes(pixels: &[u32]) -> &[u8] {
+    const { assert!(cfg!(target_endian = "little")) };
+    // SAFETY: the same memory, and any bytes are bytes
+    unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast(), std::mem::size_of_val(pixels)) }
 }
 
 /// What a window shows, as a PNG file.

@@ -45,6 +45,8 @@ errs() { "$program" "$@" > "$said" 2> /dev/null; code; }
 # the game's processes; an emulated one has its emulator's name first
 playing() { pgrep -af "$work/My Game/game" | grep -v ' launch ' | cut -d' ' -f1; }
 gone() { [ -z "$(playing)" ]; }
+# what the program has read from files so far
+read_so_far() { awk '/^rchar/ { print $2 }' "/proc/$pid/io"; }
 
 # ---- starting
 start -- quits; until_ 10 has shown; is "a game is shown" 0 $?
@@ -75,6 +77,13 @@ ended; is "and it ends well" 0 $status
 start -- full grab; until_ 10 has shown; nap 0.7
 press 50+9 w900; echo "- open" >> "$log"; press 38
 is "nor with a game that holds the keyboard" "" "$(sed -n '/- open/,$p' "$log" | grep '^key')"
+kill $pid; ended
+
+icon=$(ls "$HOME"/Pictures/Screenshots/*.png | head -1)
+POGUE_OVERLAY_ICON=$icon start --; until_ 10 has shown; nap 0.7; press 50+9 w500 38
+is "a menu over a window" "" "$(grep 'key 38' "$log")"
+before=$(read_so_far); press m300,300 m310,310 m320,320 m330,330 m340,340 m350,350 m360,360 m370,370
+[ $(($(read_so_far) - before)) -lt $((4 * $(stat -c %s "$icon"))) ]; is "an open menu isn't made anew for each move of the mouse" 0 $?
 kill $pid; ended
 
 # ---- ending

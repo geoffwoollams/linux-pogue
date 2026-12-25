@@ -1,5 +1,5 @@
 //! A game of our own for the tests: a window that writes down, one line each, what reaches it.
-//! `game press KEY...` presses keys instead: numbers, 50+9 for two at once, 9x500 to hold one for 500 ms, w100 to wait 100 ms, b400,300 to click there.
+//! `game press KEY...` presses keys instead: numbers, 50+9 for two at once, 9x500 to hold one for 500 ms, w100 to wait 100 ms, b400,300 to click there, m400,300 to only go there.
 //! `game LOG [full] [stubborn] [away] [grab] [fixed] [starts] [wayland] [bad]`
 use std::io::Write;
 use x11rb::connection::Connection;
@@ -24,6 +24,8 @@ fn press(what: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     for each in what {
         if let Some(ms) = each.strip_prefix('w') {
             pause(ms.parse()?);
+        } else if let Some((x, y)) = each.strip_prefix('m').and_then(|m| m.split_once(',')) {
+            send(MOTION_NOTIFY_EVENT, 0, x.parse()?, y.parse()?)?;
         } else if let Some((x, y)) = each.strip_prefix('b').and_then(|b| b.split_once(',')) {
             send(MOTION_NOTIFY_EVENT, 0, x.parse()?, y.parse()?)?;
             pause(30);

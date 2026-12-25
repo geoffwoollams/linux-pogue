@@ -159,6 +159,8 @@ impl Desk {
             wishes: vec![], cursors, wanted: None,
         };
         desk.overlay.set_screenshot(true);
+        // so that the bar's height is known from the start
+        desk.overlay.set_size(0, 0, desk.scale);
         if let Some(&manager) = desk.words(root, desk.atoms._NET_SUPPORTING_WM_CHECK, AtomEnum::WINDOW).first() {
             let name = desk.conn.get_property(false, manager, desk.atoms._NET_WM_NAME, AtomEnum::ANY, 0, 64)?.reply().map(|r| r.value).unwrap_or_default();
             desk.gnome = [&b"GNOME"[..], b"Mutter"].iter().any(|n| name.starts_with(n));
@@ -477,8 +479,7 @@ impl Desk {
         let Some(game) = &self.game else { return Ok(()) };
         let (place, full, hidden, resizable) = (game.place, game.full, game.hidden, game.resizable);
         self.overlay.set_window_state(full, game.before.is_some(), self.focus);
-        // its height isn't known before its scale is
-        self.overlay.set_size(place.w, place.h, self.scale);
+        // once, with the right size: the menu is laid out and drawn anew for each other one
         let above = if full { 0 } else { self.overlay.bar_height() };
         self.overlay.set_size(place.w, place.h + above, self.scale);
         let bar = self.overlay.bar_height();
