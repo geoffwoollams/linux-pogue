@@ -96,6 +96,8 @@ pub struct Desk {
     /// The keys that are down, and when each last said so: it does again and again while it is held.
     down: HashMap<u8, u32>,
     raw_shift: bool,
+    /// When to ask which keys are down.
+    look_at_keys: Option<Instant>,
     keyboard: bool,
     pointer: (i32, i32),
     pointer_went: Instant,
@@ -158,7 +160,7 @@ impl Desk {
         let mut desk = Desk {
             conn, root, atoms, looks, solid, gamescope, gnome: false, managed: false, overlay, canvas: None, game: None, scale: dpi.map_or(1.0, |d| d / 96.0), started: now, seen: false,
             dirty: false, closing: None, changes: None, drawn: now, focus: false, holding: false, hold_until: None, puts_itself_away: gamescope, opened: None, focus_by: None, focus_when_shown: false, time: x11rb::CURRENT_TIME,
-            raw_escape: None, down: HashMap::new(), raw_shift: false, keyboard, pointer: (-1, -1), pointer_went: now, look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true, early: None,
+            raw_escape: None, down: HashMap::new(), raw_shift: false, look_at_keys: None, keyboard, pointer: (-1, -1), pointer_went: now, look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true, early: None,
             wishes: vec![], cursors, wanted: None,
         };
         desk.overlay.set_screenshot(true);
@@ -748,6 +750,18 @@ impl Desk {
         self.overlay.key(usb(code), down, repeat);
     }
 
+    /// XWayland may not tell of a key that comes up while the focus goes from one window to another. The next press would
+    /// be taken for that key still being held.
+    fn forget_keys(&mut self) {
+        if self.down.is_empty() && !self.raw_shift {
+            return;
+        }
+        let Some(now) = self.conn.query_keymap().ok().and_then(|c| c.reply().ok()).map(|r| r.keys) else { return };
+        let is_down = |code: u8| now[usize::from(code / 8)] & 1 << (code % 8) != 0;
+        self.down.retain(|&code, _| is_down(code));
+        self.raw_shift &= is_down(50) || is_down(62);
+    }
+
     // ---- events
 
     fn event(&mut self, event: Event, pads: &mut Pads) -> Result<(), Fail> {
@@ -759,6 +773,7 @@ impl Desk {
                     self.look_for_windows = Some(Instant::now());
                 } else if e.atom == self.atoms._NET_ACTIVE_WINDOW {
                     self.time = e.time;
+                    self.look_at_keys = soon(100);
                     self.look_at_focus(pads);
                     // another window of the game's may be the one in use now
                     if !self.focus {
@@ -811,7 +826,10 @@ impl Desk {
                 self.dirty = true;
                 self.canvas.as_mut().unwrap().whole = true;
             }
-            Event::FocusIn(e) if is_ours(e.event) => self.focus_by = None,
+            Event::FocusIn(e) if is_ours(e.event) => {
+                self.focus_by = None;
+                self.look_at_keys = soon(100);
+            }
             Event::FocusIn(_) | Event::FocusOut(_) => self.look_at_focus(pads),
             Event::KeyPress(e) => {
                 self.time = e.time;
@@ -890,6 +908,9 @@ impl Desk {
             // without a window manager nobody tells of everything, and a game's first window may be a moment's
             self.look_for_windows = soon(if self.game.is_none() { 250 } else if self.managed && !self.gamescope && self.focus { 10_000 } else { 2000 });
         }
+        if due(&mut self.look_at_keys) {
+            self.forget_keys();
+        }
         if due(&mut self.raw_escape) && !self.overlay.has_input() {
             self.overlay.open();
         }
@@ -940,7 +961,7 @@ impl Desk {
         if self.early.is_some() {
             return Ok(Some(Instant::now()));
         }
-        let mut until: Vec<Instant> = [self.look_for_windows, self.raw_escape, self.settle, self.focus_by, self.closing, self.changes, later, pads.next()].into_iter().flatten().collect();
+        let mut until: Vec<Instant> = [self.look_for_windows, self.look_at_keys, self.raw_escape, self.settle, self.focus_by, self.closing, self.changes, later, pads.next()].into_iter().flatten().collect();
         if self.hold_until.is_some() || waiting {
             until.push(Instant::now() + Duration::from_millis(30));
         }
