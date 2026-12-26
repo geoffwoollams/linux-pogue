@@ -98,6 +98,7 @@ pub struct Desk {
     raw_shift: bool,
     keyboard: bool,
     pointer: (i32, i32),
+    pointer_went: Instant,
     look_at_pointer: Instant,
     look_for_windows: Option<Instant>,
     settle: Option<Instant>,
@@ -157,7 +158,7 @@ impl Desk {
         let mut desk = Desk {
             conn, root, atoms, looks, solid, gamescope, gnome: false, managed: false, overlay, canvas: None, game: None, scale: dpi.map_or(1.0, |d| d / 96.0), started: now, seen: false,
             dirty: false, closing: None, changes: None, drawn: now, focus: false, holding: false, hold_until: None, puts_itself_away: gamescope, opened: None, focus_by: None, focus_when_shown: false, time: x11rb::CURRENT_TIME,
-            raw_escape: None, down: HashMap::new(), raw_shift: false, keyboard, pointer: (-1, -1), look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true, early: None,
+            raw_escape: None, down: HashMap::new(), raw_shift: false, keyboard, pointer: (-1, -1), pointer_went: now, look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true, early: None,
             wishes: vec![], cursors, wanted: None,
         };
         desk.overlay.set_screenshot(true);
@@ -507,6 +508,7 @@ impl Desk {
             }
             canvas.put(&self.conn, at)?;
             canvas.shape(&self.conn, parts)?;
+            canvas.only_top(if menu { None } else { Some(bar) });
             self.dirty |= !canvas.shown;
         }
         canvas.show(&self.conn, show)?;
@@ -599,7 +601,9 @@ impl Desk {
 
     /// The pointer over a window that isn't ours: for the bar in full screen, which comes when it is at the top.
     fn watch_pointer(&mut self) {
-        self.look_at_pointer = Instant::now() + Duration::from_millis(100);
+        // less often while it stands still, as when a controller is played with
+        let still = self.pointer_went.elapsed() > Duration::from_secs(5);
+        self.look_at_pointer = Instant::now() + Duration::from_millis(if still { 250 } else { 100 });
         let Some(game) = self.game.as_ref().filter(|g| g.full && !g.hidden && self.focus) else { return };
         if self.overlay.has_input() || !self.overlay.has_bar() || !self.keyboard {
             return;
@@ -610,11 +614,16 @@ impl Desk {
         if now != self.pointer && !pressed && (0..game.place.w).contains(&now.0) && (0..game.place.h).contains(&now.1) {
             self.overlay.pointer_moved(now.0 as f32, now.1 as f32);
         }
-        self.pointer = now;
+        if now != self.pointer {
+            self.pointer = now;
+            self.pointer_went = Instant::now();
+        }
     }
 
     fn pads(&mut self, pads: &mut Pads) {
-        let (changed, gone) = pads.read();
+        let mut changed = pads.listen(self.overlay.has_input());
+        let (more, gone) = pads.read();
+        changed.extend(more.into_iter().filter(|m| !changed.contains(m)).collect::<Vec<_>>());
         for number in gone {
             self.overlay.pad_removed(number);
         }
@@ -751,6 +760,10 @@ impl Desk {
                 } else if e.atom == self.atoms._NET_ACTIVE_WINDOW {
                     self.time = e.time;
                     self.look_at_focus(pads);
+                    // another window of the game's may be the one in use now
+                    if !self.focus {
+                        self.look_for_windows = Some(Instant::now());
+                    }
                 } else if e.atom == self.atoms._NET_SUPPORTING_WM_CHECK {
                     self.look_for_manager();
                 }
@@ -794,7 +807,10 @@ impl Desk {
                 self.read_state();
                 self.fit()?;
             }
-            Event::Expose(e) if is_ours(e.window) => self.dirty = true,
+            Event::Expose(e) if is_ours(e.window) => {
+                self.dirty = true;
+                self.canvas.as_mut().unwrap().whole = true;
+            }
             Event::FocusIn(e) if is_ours(e.event) => self.focus_by = None,
             Event::FocusIn(_) | Event::FocusOut(_) => self.look_at_focus(pads),
             Event::KeyPress(e) => {
@@ -866,7 +882,7 @@ impl Desk {
             self.find_game();
             self.look_at_focus(pads);
             // without a window manager nobody tells of everything, and a game's first window may be a moment's
-            self.look_for_windows = soon(if self.game.is_none() { 250 } else { 2000 });
+            self.look_for_windows = soon(if self.game.is_none() { 250 } else if self.managed && !self.gamescope && self.focus { 10_000 } else { 2000 });
         }
         if due(&mut self.raw_escape) && !self.overlay.has_input() {
             self.overlay.open();

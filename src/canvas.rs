@@ -55,6 +55,10 @@ pub struct Canvas {
     back: Option<(Pixmap, Picture, i32, i32)>,
     textures: HashMap<u8, Texture>,
     parts: Vec<[i32; 4]>,
+    /// How many lines there is something in, if not all: those of the title bar.
+    top: Option<i32>,
+    /// The rest has to be emptied too the next time.
+    pub whole: bool,
     /// Nothing mixes windows, so what isn't drawn is black.
     solid: bool,
 }
@@ -91,7 +95,7 @@ impl Canvas {
         conn.create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0))?;
         conn.render_create_picture(target, window, looks.format, &CreatePictureAux::new())?;
         Ok(Canvas {
-            window, free, full, place: Rect::default(), below: 0, again: 0, shown: false, gc, format: looks.format, target, back: None, textures: HashMap::new(), parts: vec![], solid,
+            window, free, full, place: Rect::default(), below: 0, again: 0, shown: false, gc, format: looks.format, target, back: None, textures: HashMap::new(), parts: vec![], top: None, whole: true, solid,
         })
     }
 
@@ -118,6 +122,7 @@ impl Canvas {
         if self.place != place {
             self.place = place;
             self.again = 0;
+            self.whole = true;
             self.put_again(conn)?;
         }
         Ok(())
@@ -142,13 +147,22 @@ impl Canvas {
             let all: Vec<Rectangle> = parts.iter().map(|&[x, y, w, h]| Rectangle { x: x as i16, y: y as i16, width: w.max(0) as u16, height: h.max(0) as u16 }).collect();
             conn.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, self.window, 0, 0, &all)?;
             self.parts = parts;
+            self.whole = true;
         }
         Ok(())
+    }
+
+    pub fn only_top(&mut self, lines: Option<i32>) {
+        if self.top != lines {
+            self.top = lines;
+            self.whole = true;
+        }
     }
 
     pub fn show(&mut self, conn: &RustConnection, show: bool) -> Result<(), Fail> {
         if self.shown != show {
             self.shown = show;
+            self.whole = true;
             if show {
                 if self.free {
                     conn.configure_window(self.window, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
@@ -164,7 +178,8 @@ impl Canvas {
 
     /// Draws what the overlay has, `left` to the right of the window's edge.
     pub fn draw(&mut self, conn: &RustConnection, overlay: &mut Overlay, left: i32) -> Result<(), Fail> {
-        let (w, h) = (self.place.w.max(1), self.place.h.max(1));
+        let (w, all) = (self.place.w.max(1), self.place.h.max(1));
+        let h = self.top.map_or(all, |t| t.clamp(1, all));
         if self.back.is_none_or(|b| (b.2, b.3) != (w, h)) {
             if let Some((pixmap, picture, ..)) = self.back.take() {
                 conn.render_free_picture(picture)?;
@@ -201,6 +216,9 @@ impl Canvas {
             }
         }
         conn.copy_area(back.0, self.window, self.gc, 0, 0, 0, 0, w as u16, h as u16)?;
+        if std::mem::take(&mut self.whole) && h < all {
+            conn.render_fill_rectangles(PictOp::SRC, self.target, clear, &[Rectangle { x: 0, y: h as i16, width: w as u16, height: (all - h) as u16 }])?;
+        }
         Ok(())
     }
 

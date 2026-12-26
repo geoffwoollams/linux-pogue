@@ -69,6 +69,11 @@ pub struct Pad {
     hat: (i32, i32),
     /// Only this program gets its events.
     ours: bool,
+    /// Something came from it.
+    used: bool,
+    /// The kernel keeps its sticks' movements back, and whether it can.
+    quiet: bool,
+    can_be_quiet: bool,
 }
 
 impl Pad {
@@ -87,7 +92,7 @@ impl Pad {
         let n = |i: usize| u16::from_ne_bytes([id[i * 2], id[i * 2 + 1]]);
         let mut pad = Pad {
             guid: guid(n(0), &name, n(1), n(2), n(3)), style: style(&name_text), name: name_text, vendor: n(1), product: n(2),
-            path: path.into(), number: 0, keys: [0; KEYS / 8], sticks: [None; 4], hat: (0, 0), ours: false, file,
+            path: path.into(), number: 0, keys: [0; KEYS / 8], sticks: [None; 4], hat: (0, 0), ours: false, used: false, quiet: false, can_be_quiet: true, file,
         };
         pad.look();
         Some(pad)
@@ -96,23 +101,45 @@ impl Pad {
     /// What is held now.
     fn look(&mut self) {
         get(&self.file, 0x18, &mut self.keys);
+        self.look_at_sticks();
+        let hat = |n| Axis::of(&self.file, n).map_or(0, |a| a.value.signum());
+        self.hat = (hat(0x10), hat(0x11));
+    }
+
+    fn look_at_sticks(&mut self) {
         for (stick, number) in self.sticks.iter_mut().zip([0, 1, 3, 4]) {
             *stick = Axis::of(&self.file, number);
         }
-        let hat = |n| Axis::of(&self.file, n).map_or(0, |a| a.value.signum());
-        self.hat = (hat(0x10), hat(0x11));
+    }
+
+    /// Without its sticks and triggers it wakes this program only when a button is pressed, not hundreds of times a second.
+    fn set_quiet(&mut self, quiet: bool) {
+        #[repr(C)]
+        struct Mask {
+            kind: u32,
+            size: u32,
+            codes: u64,
+        }
+        // one bit for each axis: all of them, or only the two of a direction pad
+        let codes: u64 = if quiet { 3 << 0x10 } else { !0 };
+        let mask = Mask { kind: 3, size: 8, codes: &raw const codes as u64 };
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), 0x4010_4593, &raw const mask) } == 0 {
+            self.quiet = quiet;
+        } else {
+            self.can_be_quiet = false; // before Linux 4.4
+        }
     }
 
     /// Returns whether it is still there, and whether anything changed.
     fn read(&mut self) -> (bool, bool) {
         const SIZE: usize = std::mem::size_of::<libc::input_event>();
         let (mut data, mut changed) = ([0u8; SIZE * 64], false);
-        loop {
+        let there = loop {
             let size = match self.file.read(&mut data) {
-                Ok(0) => return (false, changed),
+                Ok(0) => break false,
                 Ok(size) => size,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return (e.kind() == std::io::ErrorKind::WouldBlock, changed),
+                Err(e) => break e.kind() == std::io::ErrorKind::WouldBlock,
             };
             for event in data[..size].chunks_exact(SIZE) {
                 let event = &event[SIZE - 8..];
@@ -135,7 +162,12 @@ impl Pad {
                     _ => {}
                 }
             }
+        };
+        if changed && self.quiet {
+            self.look_at_sticks();
         }
+        self.used |= changed;
+        (there, changed)
     }
 
     pub fn state(&self) -> (u32, i32, i32) {
@@ -294,6 +326,23 @@ impl Pads {
         }).collect()
     }
 
+    /// Whether the menu is open, and so listens to sticks. Returns those that weren't listened to until now.
+    pub fn listen(&mut self, open: bool) -> Vec<u32> {
+        let mut heard = vec![];
+        for pad in &mut self.all {
+            // one that gives no sign isn't somebody's yet: its first is waited for, whatever it is
+            let quiet = !open && !pad.ours && pad.used && pad.can_be_quiet;
+            if pad.quiet != quiet {
+                pad.set_quiet(quiet);
+                if !quiet {
+                    pad.look();
+                    heard.push(pad.number);
+                }
+            }
+        }
+        heard
+    }
+
     /// Keep them from the game, or give them back. Either happens only once nothing is held on one, or the game would take
     /// a button for held until it is pressed again. Returns whether some are still to change.
     pub fn keep(&mut self, ours: bool) -> bool {
@@ -302,6 +351,9 @@ impl Pads {
         for (pad, counts) in self.all.iter_mut().zip(numbers) {
             let ours = ours && counts;
             if pad.ours != ours {
+                if pad.quiet {
+                    pad.look_at_sticks(); // nothing has told of them
+                }
                 if pad.let_go() { pad.set_ours(ours) } else { waiting = true }
             }
         }
