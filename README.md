@@ -24,7 +24,7 @@ The other commands and options are in
 [Using it without Pogue](https://github.com/geoffwoollams/linux-pogue/wiki/Using-it-without-Pogue), and the settings in
 [Settings](https://github.com/geoffwoollams/linux-pogue/wiki/Settings).
 
-`log.txt` and unpacked AppImages live in `~/.local/share/linux-pogue/`. linux-pogue writes nothing beside a game, and its saves stay where the
+`log.txt` and unpacked AppImages live in `~/.local/share/pogue/runnerdata/linux-pogue/`. linux-pogue writes nothing beside a game, and its saves stay where the
 game keeps them. When something goes wrong, see [Troubleshooting](https://github.com/geoffwoollams/linux-pogue/wiki/Troubleshooting).
 
 ## Licences

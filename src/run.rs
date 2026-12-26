@@ -61,7 +61,7 @@ pub fn data_folder() -> PathBuf {
     if let Some(folder) = var("LINUX_POGUE_DATA") {
         return std::path::absolute(&folder).unwrap_or(folder);
     }
-    var("XDG_DATA_HOME").filter(|p| p.is_absolute()).unwrap_or_else(|| var("HOME").unwrap_or_else(|| "/".into()).join(".local/share")).join("linux-pogue")
+    var("XDG_DATA_HOME").filter(|p| p.is_absolute()).unwrap_or_else(|| var("HOME").unwrap_or_else(|| "/".into()).join(".local/share")).join("pogue/runnerdata/linux-pogue")
 }
 
 /// Never a reason to end, as eprintln! makes it when the disk is full.
