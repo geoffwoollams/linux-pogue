@@ -69,7 +69,7 @@ is "Shift+Esc held opens it once" "" "$(sed -n '/- held/,$p' "$log" | grep '^key
 press 50+9 w400 116 116 36 w600
 is "a screenshot" PNG "$(head -c 4 "$HOME"/Pictures/Screenshots/*.png | tail -c 3)"
 press 111 36 w600; is "standing still" T "$(ps -o stat= -p "$(playing)" | cut -c1)"
-kill -STOP $pid; nap 0.3; kill -CONT $pid "$(playing)"; nap 0.5
+kill -STOP $pid; nap 0.3; kill -CONT $pid; sleep 0.1; kill -CONT "$(playing)"; nap 0.5 # the game a little later
 is "the pause outlasts a stop of everything" T "$(ps -o stat= -p "$(playing)" | cut -c1)"
 press 9 w300; is "and going on" S "$(ps -o stat= -p "$(playing)" | cut -c1)"
 rm -f "$LINUX_POGUE_DATA/pause"

@@ -117,7 +117,7 @@ pub fn launch(mut launch: Launch) -> Result<(), Problem> {
         None
     };
     let had_desk = desk.is_some();
-    let mut run = Run { signals, log: log_file, desk, pads: Pads::new(launch.players.clone()), data, title, first: None, status: None, ended: None, left: true, alone: None, stop: Stop::default(), paused: None, stopped: false };
+    let mut run = Run { signals, log: log_file, desk, pads: Pads::new(launch.players.clone()), data, title, first: None, status: None, ended: None, left: true, alone: None, stop: Stop::default(), paused: None, stopped: false, stop_again: None };
     if let Some(desk) = &mut run.desk {
         desk.wanted = launch.options.full;
         if settings.icon.is_none() {
@@ -324,6 +324,8 @@ struct Run {
     /// When the game is to stand still; and that it does.
     paused: Option<Instant>,
     stopped: bool,
+    /// Until when it is told again and again to stand still.
+    stop_again: Option<Instant>,
 }
 
 impl Run {
@@ -388,8 +390,7 @@ impl Run {
         loop {
             let (asked, again) = self.signals.read();
             if again && self.stopped {
-                // all of us were made to go on, but the player's pause isn't over
-                tree::signal(libc::SIGSTOP);
+                self.stop_again = Some(Instant::now() + Duration::from_secs(1));
             }
             if asked {
                 self.end(true);
@@ -403,8 +404,17 @@ impl Run {
                 self.log.iter().for_each(|log| shorten(log, LOG_MOST));
                 look_at_log = now + LOG_EVERY;
             }
+            // all of us were made to go on, but the player's pause isn't over; the game may hear of it later than this program
+            let stop_again = self.stop_again.is_some() && self.stopped;
+            if stop_again {
+                tree::signal(libc::SIGSTOP);
+            }
+            self.stop_again.take_if(|t| *t <= now);
             // what ends tells of it by itself; what stays behind, or doesn't want to go, is looked at now and then
             let mut until = (self.ended.is_some() || self.stop.asked()).then(|| now + Duration::from_secs(1));
+            if stop_again {
+                until = Some(now + Duration::from_millis(50));
+            }
             if let Some(desk) = &mut self.desk {
                 match desk.work(&mut self.pads) {
                     Ok(next) => until = until.into_iter().chain(next).min(),
