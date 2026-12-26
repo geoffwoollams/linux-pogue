@@ -149,7 +149,21 @@ rm "$app.old" 2> /dev/null; head -c 64 "$app" > "$work/head"; mksquashfs "$work/
 both=()
 for i in 1 2; do "$program" launch "$app" --set appimage=unpack --arg "$log.$i" > "$said.$i" 2>&1 & both+=($!); done
 for i in 1 2; do log=$log.$i; until_ 25 has shown; is "started twice at once ($i)" 0 $?; log=${log%.*}; done
+is "all of it as it was" "" "$(diff -rq --no-dereference "$work/app" "$(ls -d "$LINUX_POGUE_DATA"/unpacked/*/ | head -1)" 2>&1 | head -3)"
+rm "$app"; start -- quits; until_ 10 has shown; nap 0.5
+is "one that is played stays when its AppImage goes" 1 "$(ls -d "$LINUX_POGUE_DATA"/unpacked/*/ | wc -l)"; kill $pid; ended
 for pid in "${both[@]}"; do kill "$pid"; ended; done
+start -- quits; until_ 10 has shown; until_ 5 eval '[ -z "$(ls "$LINUX_POGUE_DATA/unpacked")" ]'
+is "and is removed later" "" "$(ls "$LINUX_POGUE_DATA/unpacked")"; kill $pid; ended
+
+if [ -r /dev/fuse ] && [ -w /dev/fuse ]; then
+    cat "$game" "$work/app.sq" > "$app"; printf 'AI\2' | dd of="$app" bs=1 seek=8 conv=notrunc status=none; chmod +x "$app"
+    mkdir "$work/bin"; : > "$work/bin/fusermount"; rm -f "$log"
+    PATH=$work/bin:$PATH "$program" launch "$app" --arg "$log" --arg nofuse > "$said" 2>&1 & pid=$!
+    until_ 15 has shown; is "one that may not mount itself is unpacked" 0 $?; kill $pid; ended; is "and ends well" "0 1" "$status $(grep -c "once more, unpacked" "$LINUX_POGUE_DATA/log.txt")"
+else
+    echo "no /dev/fuse here"
+fi
 
 echo "$count checks, $failed failed"
 [ $failed = 0 ]

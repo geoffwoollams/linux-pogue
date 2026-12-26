@@ -6,9 +6,10 @@ use crate::pads::{Pads, Players};
 use crate::saves::Home;
 use crate::{appimage, tree, Problem};
 use pogue_overlay::settings::Settings;
-use std::io::Read;
+use std::fs::File;
+use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -65,7 +66,6 @@ pub fn data_folder() -> PathBuf {
 
 /// Never a reason to end, as eprintln! makes it when the disk is full.
 pub fn log(line: &str) {
-    use std::io::Write;
     let _ = writeln!(std::io::stderr(), "linux-pogue: {line}");
 }
 
@@ -75,9 +75,13 @@ struct Start {
     folder: PathBuf,
     args: Vec<String>,
     env: Vec<(String, String)>,
+    /// It is an AppImage that mounts itself.
+    mounts: bool,
+    /// Or what it was unpacked to, which stays there as long as this does.
+    _unpacked: Option<appimage::Unpacked>,
 }
 
-pub fn launch(launch: Launch) -> Result<(), Problem> {
+pub fn launch(mut launch: Launch) -> Result<(), Problem> {
     let data = data_folder();
     std::fs::create_dir_all(&data).map_err(|e| Problem::new("data-folder", format!("{}: {e}", data.display())))?;
     let game = info::game(&launch.path)?;
@@ -98,10 +102,10 @@ pub fn launch(launch: Launch) -> Result<(), Problem> {
             allow(path)?;
         }
     }
-    let start = prepare(&launch, &choice, &data)?;
+    let mut start = prepare(&launch, &choice, &data)?;
     let title = if launch.title.is_empty() { game.name.clone() } else { launch.title.clone() };
 
-    to_log(&data);
+    let log_file = to_log(&data);
     log(&format!("{} {}", env!("CARGO_PKG_VERSION"), start.program.display()));
     tree::adopt();
     let signals = Signals::new().map_err(|e| Problem::new("failed", e.to_string()))?;
@@ -113,7 +117,7 @@ pub fn launch(launch: Launch) -> Result<(), Problem> {
         None
     };
     let had_desk = desk.is_some();
-    let mut run = Run { signals, desk, pads: Pads::new(launch.players.clone()), data, title, first: None, status: None, ended: None, left: true, alone: None, stop: Stop::default(), paused: None, stopped: false };
+    let mut run = Run { signals, log: log_file, desk, pads: Pads::new(launch.players.clone()), data, title, first: None, status: None, ended: None, left: true, alone: None, stop: Stop::default(), paused: None, stopped: false };
     if let Some(desk) = &mut run.desk {
         desk.wanted = launch.options.full;
         if settings.icon.is_none() {
@@ -124,7 +128,21 @@ pub fn launch(launch: Launch) -> Result<(), Problem> {
     }
     let begun = Instant::now();
     run.start(&start, had_desk)?;
+    // not before the game is on its way
+    let cache = run.data.join("unpacked");
+    std::thread::spawn(move || appimage::tidy(&cache));
     run.serve();
+    if start.mounts && !run.seen() && run.failed() && !run.stop.asked() && begun.elapsed() < Duration::from_secs(20) && appimage::could_not_mount(&run.said()) {
+        log("it couldn't mount itself: once more, unpacked");
+        launch.options.mount = false;
+        start = prepare(&launch, &choice, &run.data)?;
+        if run.signals.read().0 {
+            return Ok(()); // asked to end meanwhile
+        }
+        run.status = None;
+        run.start(&start, had_desk)?;
+        run.serve();
+    }
     // one that speaks only Wayland, and wasn't told where that is
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|w| !w.is_empty());
     if had_desk && wayland && !run.seen() && run.failed() && !run.stop.asked() && begun.elapsed() < Duration::from_secs(20) {
@@ -178,15 +196,18 @@ fn prepare(launch: &Launch, choice: &Choice, data: &Path) -> Result<Start, Probl
         Some(folder) => std::path::absolute(folder).ok().filter(|f| f.is_dir()).ok_or_else(|| Problem::new("missing", format!("{} is not a folder", folder.display())))?,
         None => choice.path.parent().unwrap_or(Path::new("/")).into(),
     };
-    let (mut program, mut env) = (choice.path.clone(), vec![]);
+    let (mut program, mut env, mut mounts, mut kept) = (choice.path.clone(), vec![], true, None);
     let text = |p: &Path| p.to_string_lossy().into_owned();
     if let Some(elf) = Elf::read(&choice.path).filter(|_| choice.kind == Kind::AppImage) {
         if !launch.options.mount || !appimage::mounts(&choice.path, &elf) {
             let unpacked = appimage::unpacked(&choice.path, &elf, &data.join("unpacked"))?;
-            program = unpacked.join("AppRun");
+            program = unpacked.folder.join("AppRun");
             // as it would set them itself
-            env = vec![("APPDIR".into(), text(&unpacked)), ("APPIMAGE".into(), text(&choice.path)), ("ARGV0".into(), text(&choice.path)), ("OWD".into(), text(&folder))];
+            env = vec![("APPDIR".into(), text(&unpacked.folder)), ("APPIMAGE".into(), text(&choice.path)), ("ARGV0".into(), text(&choice.path)), ("OWD".into(), text(&folder))];
+            (mounts, kept) = (false, Some(unpacked));
         }
+    } else {
+        mounts = false;
     }
     if launch.options.own_home {
         let home = launch.options.home();
@@ -203,17 +224,17 @@ fn prepare(launch: &Launch, choice: &Choice, data: &Path) -> Result<Start, Probl
         }
     }
     env.extend(launch.env.iter().cloned());
-    Ok(Start { program, folder, args: launch.args.clone(), env })
+    Ok(Start { program, folder, args: launch.args.clone(), env, mounts, _unpacked: kept })
 }
 
 /// What is written goes to log.txt from here, the game's too. The one before is kept.
-fn to_log(data: &Path) {
+fn to_log(data: &Path) -> Option<File> {
     let path = data.join("log.txt");
     let _ = std::fs::rename(&path, data.join("log.old.txt"));
     // both write at its end, so neither writes over the other
-    if let Ok(file) = std::fs::File::options().create(true).append(true).open(&path) {
-        unsafe { libc::dup2(file.as_raw_fd(), 2) };
-    }
+    let file = File::options().read(true).create(true).append(true).open(&path).ok()?;
+    unsafe { libc::dup2(file.as_raw_fd(), 2) };
+    Some(file)
 }
 
 fn settings(data: &Path, title: String) -> Settings {
@@ -285,6 +306,8 @@ impl Stop {
 
 struct Run {
     signals: Signals,
+    /// Not by its name: another start gives that to a log of its own.
+    log: Option<File>,
     desk: Option<Desk>,
     pads: Pads,
     data: PathBuf,
@@ -308,10 +331,8 @@ impl Run {
         let mut c = Command::new(&start.program);
         c.args(&start.args).current_dir(&start.folder).stdin(Stdio::null());
         // its log is ours; what this program says on stdout is for who started it
-        if let Ok(log) = std::fs::File::options().append(true).open(self.data.join("log.txt")) {
-            if let Ok(both) = log.try_clone() {
-                c.stdout(log).stderr(both);
-            }
+        if let Some((out, err)) = self.log.as_ref().and_then(|log| Some((log.try_clone().ok()?, log.try_clone().ok()?))) {
+            c.stdout(out).stderr(err);
         }
         if for_x11 {
             for (name, value) in [("SDL_VIDEODRIVER", "x11"), ("SDL_VIDEO_DRIVER", "x11"), ("GDK_BACKEND", "x11"), ("QT_QPA_PLATFORM", "xcb"), ("XDG_SESSION_TYPE", "x11"),
@@ -344,17 +365,26 @@ impl Run {
         self.status.is_some_and(|s| !s.success())
     }
 
+    /// The beginning of what it wrote.
+    fn said(&self) -> String {
+        let mut said = vec![0; LOG_PART as usize];
+        let mut size = 0;
+        while let Some(more) = self.log.as_ref().and_then(|log| log.read_at(&mut said[size..], size as u64).ok()).filter(|&n| n > 0) {
+            size += more;
+        }
+        String::from_utf8_lossy(&said[..size]).into_owned()
+    }
+
     /// The library that wasn't found when it was started, by what the system's loader says of it.
     fn library(&self) -> Option<String> {
-        let mut log = vec![];
-        std::fs::File::open(self.data.join("log.txt")).ok()?.take(1 << 16).read_to_end(&mut log).ok()?;
-        let log = String::from_utf8_lossy(&log);
-        let name = log.split_once("error while loading shared libraries: ")?.1.split([':', '\n']).next()?;
+        let said = self.said();
+        let name = said.split_once("error while loading shared libraries: ")?.1.split([':', '\n']).next()?;
         Some(name.chars().take(100).collect())
     }
 
     /// Until all of the game has ended.
     fn serve(&mut self) {
+        let mut look_at_log = Instant::now() + LOG_EVERY;
         loop {
             let (asked, again) = self.signals.read();
             if again && self.stopped {
@@ -369,6 +399,10 @@ impl Run {
                 break;
             }
             let now = Instant::now();
+            if look_at_log <= now {
+                self.log.iter().for_each(|log| shorten(log, LOG_MOST));
+                look_at_log = now + LOG_EVERY;
+            }
             // what ends tells of it by itself; what stays behind, or doesn't want to go, is looked at now and then
             let mut until = (self.ended.is_some() || self.stop.asked()).then(|| now + Duration::from_secs(1));
             if let Some(desk) = &mut self.desk {
@@ -397,9 +431,10 @@ impl Run {
                 files.extend(self.pads.files());
             }
             let more = [self.paused, self.stop.processes.map(|t| t + FORCE), self.stop.windows.filter(|w| w.1).map(|w| w.0 + ASK)];
-            wait(&files, more.into_iter().flatten().filter(|t| *t > now).chain(until).min());
+            wait(&files, more.into_iter().flatten().filter(|t| *t > now).chain(until).chain([look_at_log]).min());
         }
         self.pause(false);
+        self.log.iter().for_each(|log| shorten(log, LOG_MOST));
     }
 
     fn reap(&mut self) {
@@ -535,6 +570,28 @@ impl Run {
     }
 }
 
+/// How large the log gets before its middle is left out, how often that is looked at, and what is kept of each end.
+const LOG_MOST: u64 = 32 << 20;
+const LOG_EVERY: Duration = Duration::from_secs(60);
+const LOG_PART: u64 = 1 << 20;
+
+/// A game may write without end. All write at the end of the file, so it can be cut while they do.
+fn shorten(mut file: &File, most: u64) {
+    let mut short = || -> std::io::Result<()> {
+        let size = file.metadata()?.len();
+        if size <= most.max(LOG_PART * 2) {
+            return Ok(());
+        }
+        let mut last = vec![0; LOG_PART as usize];
+        file.read_exact_at(&mut last, size - LOG_PART)?;
+        file.set_len(LOG_PART)?;
+        let mut end = format!("\nlinux-pogue: {} MB are left out here\n", (size - LOG_PART * 2) >> 20).into_bytes();
+        end.extend(last);
+        file.write_all(&end)
+    };
+    let _ = short();
+}
+
 /// How long a game's windows have to close, its processes to end, and how long it may give no sign of life.
 const ASK: Duration = Duration::from_secs(5);
 const FORCE: Duration = Duration::from_secs(8);
@@ -545,5 +602,28 @@ fn now() -> String {
         let (time, mut parts) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>());
         libc::localtime_r(&time, &mut parts);
         format!("{:04}-{:02}-{:02} {:02}-{:02}-{:02}", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday, parts.tm_hour, parts.tm_min, parts.tm_sec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_log() {
+        let path = std::env::temp_dir().join(format!("linux-pogue-log-{}", std::process::id()));
+        let mut game = File::options().read(true).create(true).append(true).open(&path).unwrap();
+        let line = "the same again and again\n";
+        game.write_all(b"first\n").unwrap();
+        game.write_all(line.repeat(100_000).as_bytes()).unwrap();
+        let whole = std::fs::metadata(&path).unwrap().len();
+        shorten(&game, whole);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), whole);
+        shorten(&game, whole - 1);
+        game.write_all(b"last\n").unwrap();
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(log.starts_with("first\n") && log.ends_with("again\nlast\n") && log.contains("left out here"));
+        assert!((log.len() as u64) < LOG_PART * 2 + 200 && !log.contains('\0'));
     }
 }

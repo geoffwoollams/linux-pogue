@@ -1,6 +1,6 @@
 //! A game of our own for the tests: a window that writes down, one line each, what reaches it.
 //! `game press KEY...` presses keys instead: numbers, 50+9 for two at once, 9x500 to hold one for 500 ms, w100 to wait 100 ms, b400,300 to click there, m400,300 to only go there.
-//! `game LOG [full] [stubborn] [away] [grab] [fixed] [starts] [wayland] [bad]`
+//! `game LOG [full] [stubborn] [away] [grab] [fixed] [starts] [wayland] [bad] [nofuse]`
 use std::io::Write;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -68,6 +68,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if has("bad") {
         println!("it says something");
         std::process::exit(3);
+    }
+    if has("nofuse") && std::env::var_os("APPDIR").is_none() {
+        eprintln!("fuse: mount failed: Operation not permitted\nCannot mount AppImage, please check your FUSE setup.");
+        std::process::exit(127);
     }
     if has("wayland") && std::env::var("SDL_VIDEODRIVER").is_ok_and(|v| v == "x11") {
         say("only Wayland".into());
