@@ -11,3 +11,5 @@
 # scripts/release.sh writes the entries.
 #
 # ---- entries
+
+runtime v0.1.0 9ab7a3a4df0bb2c3dc9ba7b3e5bb02f16529d5788e435838f9d3eb10e9d339d1 0 https://github.com/geoffwoollams/linux-pogue/releases/download/v0.1.0/linux-pogue-x86_64.tar.xz
