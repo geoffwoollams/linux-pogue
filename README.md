@@ -27,6 +27,26 @@ The other commands and options are in
 `log.txt` and unpacked AppImages live in `~/.local/share/pogue/runnerdata/linux-pogue/`. linux-pogue writes nothing beside a game, and its saves stay where the
 game keeps them. When something goes wrong, see [Troubleshooting](https://github.com/geoffwoollams/linux-pogue/wiki/Troubleshooting).
 
+## What it adds
+
+Compared with starting a game directly:
+
+- A title bar above the game and a menu over it, with pause, screenshot and quit, for controller, keyboard and mouse.
+- While the menu is open, the keyboard, mouse and controllers are kept from the game. It can pause the game too, but not one that is
+  connected to a network.
+- AppImages start also where FUSE doesn't work: they are unpacked, by several threads at once, and the unpacked copy goes once its
+  AppImage is deleted.
+- When a game can't start, it says why, such as a missing library.
+- It can tell where many games keep their saves, and give a game a home folder of its own.
+- While the game runs it mostly sleeps, to spare the processor and the battery.
+- Unpacking checks the names, links and sizes in an AppImage, so that nothing is written outside its folder, and the log has a limit.
+
+## Thanks
+
+To the developers of the libraries it is built with, among them [x11rb](https://github.com/psychon/x11rb),
+[lzma-rust2](https://github.com/hasenbanck/lzma-rust2), [ruzstd](https://github.com/KillingSpark/zstd-rs),
+[flate2](https://github.com/rust-lang/flate2-rs) and [image-png](https://github.com/image-rs/image-png).
+
 ## Licences
 
 linux-pogue is under the GNU General Public License 3.0 or later ([LICENSE](LICENSE)). A release has the licences of everything in it in
