@@ -873,8 +873,14 @@ impl Desk {
         }
     }
 
+    fn tick(&mut self) {
+        self.overlay.tick(self.started.elapsed().as_millis() as u64);
+    }
+
     /// Everything there is to do now; when the next is.
     pub fn work(&mut self, pads: &mut Pads) -> Result<Option<Instant>, Fail> {
+        // before it hears of keys and controllers: it may have slept for long, and would take what comes now for that old
+        self.tick();
         while let Some(event) = match self.early.take() { Some(event) => Some(event), None => self.conn.poll_for_event()? } {
             self.event(event, pads)?;
         }
@@ -899,7 +905,7 @@ impl Desk {
         if self.look_at_pointer <= Instant::now() {
             self.watch_pointer();
         }
-        self.overlay.tick(self.started.elapsed().as_millis() as u64);
+        self.tick();
         self.actions()?;
         let waiting = pads.keep(self.overlay.has_input() && self.game.is_some());
         if self.overlay.has_input() && self.game.is_some() {
