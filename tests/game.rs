@@ -1,6 +1,6 @@
 //! A game of our own for the tests: a window that writes down, one line each, what reaches it.
 //! `game press KEY...` presses keys instead: numbers, 50+9 for two at once, 9x500 to hold one for 500 ms, w100 to wait 100 ms, b400,300 to click there, m400,300 to only go there.
-//! `game LOG [full] [stubborn] [away] [grab] [fixed] [starts] [wayland] [bad] [nofuse]`
+//! `game LOG [full] [stubborn] [away] [grab] [fixed] [starts] [hangs] [wayland] [bad] [nofuse]`
 use std::io::Write;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -121,7 +121,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     conn.send_event(false, root.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
                 }
             }
-            Event::MapNotify(_) => say("shown".into()),
+            Event::MapNotify(_) => {
+                say("shown".into());
+                if has("hangs") {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
+                }
+            }
             Event::UnmapNotify(_) => say("put away".into()),
             Event::ConfigureNotify(e) => say(format!("size {}x{}", e.width, e.height)),
             Event::ClientMessage(e) if e.data.as_data32()[0] == atoms.WM_DELETE_WINDOW => {

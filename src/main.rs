@@ -11,6 +11,7 @@ mod run;
 mod saves;
 mod squash;
 mod tree;
+mod unread;
 
 use json::Json;
 use std::path::PathBuf;

@@ -571,7 +571,8 @@ impl Run {
                 tree::signal(libc::SIGKILL);
             }
         } else if let Some((since, soon)) = self.stop.windows {
-            let stuck = since.elapsed() >= STUCK && self.desk.as_ref().is_none_or(|d| !d.answers());
+            let silent = self.desk.as_mut().is_none_or(|d| !d.answers());
+            let stuck = silent && since.elapsed() >= STUCK;
             let gone = since.elapsed() >= ASK && self.ended.is_some() && self.desk.as_ref().is_none_or(|d| !d.has_game());
             if soon && since.elapsed() >= ASK || stuck || gone {
                 self.end_processes();

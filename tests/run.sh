@@ -94,6 +94,9 @@ kill $pid; ended; is "and still ends it" 0 $status
 start -- starts; until_ 10 has shown; nap 0.5; kill -0 $pid; is "it stays for what a launcher started" 0 $?
 kill $pid; ended; gone; is "and ends that" "0 0" "$status $?"
 start -- stubborn; until_ 10 has shown; kill $pid; ended; gone; is "one that doesn't want to" "0 0" "$status $?"
+start -- hangs; until_ 10 has shown; nap 0.7; press 50+9 w400 111 36 w200 116 36; ended; gone; is "one that hangs, by the menu" "0 0" "$status $?"
+start -- stubborn; until_ 10 has shown; nap 0.7; press 50+9 w400 111 36 w200 116 36; until_ 10 has "asked to close"; sleep 13
+kill -0 $pid; is "one that still reads may take its time" 0 $?; kill $pid; ended
 start -- bad; ended; is "one that fails" "1 failed" "$status $(code)"
 is "what it says is in the log" "1 1" "$(grep -c "says something" "$LINUX_POGUE_DATA/log.txt") $(grep -c "the game has ended" "$LINUX_POGUE_DATA/log.txt")"
 WAYLAND_DISPLAY=/nonexistent start -- wayland; until_ 15 has shown; is "one only for Wayland starts all the same" 0 $?

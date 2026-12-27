@@ -5,9 +5,10 @@ use crate::canvas::{picture, Canvas, Fail, Looks, Rect};
 use crate::pads::Pads;
 use crate::run::log;
 use crate::tree;
+use crate::unread::Unread;
 use pogue_overlay::overlay::{key, Action, Overlay, Spot};
 use pogue_overlay::settings::Settings;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
@@ -106,6 +107,8 @@ pub struct Desk {
     settle: Option<Instant>,
     drag: Option<(i16, i16, u32)>,
     ponged: bool,
+    /// Where the game's windows don't answer, whether it still reads what it is sent.
+    unread: Option<Unread>,
     /// Came while something else was waited for, and is still to be looked at.
     early: Option<Event>,
     pub wishes: Vec<Wish>,
@@ -160,7 +163,7 @@ impl Desk {
         let mut desk = Desk {
             conn, root, atoms, looks, solid, gamescope, gnome: false, managed: false, overlay, canvas: None, game: None, scale: dpi.map_or(1.0, |d| d / 96.0), started: now, seen: false,
             dirty: false, closing: None, changes: None, drawn: now, focus: false, holding: false, hold_until: None, puts_itself_away: gamescope, opened: None, focus_by: None, focus_when_shown: false, time: x11rb::CURRENT_TIME,
-            raw_escape: None, down: HashMap::new(), raw_shift: false, look_at_keys: None, keyboard, pointer: (-1, -1), pointer_went: now, look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true, early: None,
+            raw_escape: None, down: HashMap::new(), raw_shift: false, look_at_keys: None, keyboard, pointer: (-1, -1), pointer_went: now, look_at_pointer: now, look_for_windows: Some(now), settle: None, drag: None, ponged: true, unread: None, early: None,
             wishes: vec![], cursors, wanted: None,
         };
         desk.overlay.set_screenshot(true);
@@ -1003,26 +1006,25 @@ impl Desk {
 
     /// Ask the game's windows to close, as a title bar's button does. Whether one can be asked.
     pub fn ask_to_close(&mut self) -> bool {
-        let mut asked = false;
-        for window in self.windows() {
-            let protocols = self.atoms_of(window, self.atoms.WM_PROTOCOLS);
-            if protocols.contains(&self.atoms.WM_DELETE_WINDOW) {
-                let event = |what: Atom| ClientMessageEvent::new(32, window, self.atoms.WM_PROTOCOLS, [what, self.time, window, 0, 0]);
-                let _ = self.conn.send_event(false, window, EventMask::NO_EVENT, event(self.atoms.WM_DELETE_WINDOW));
-                if protocols.contains(&self.atoms._NET_WM_PING) {
-                    self.ponged = false;
-                    let _ = self.conn.send_event(false, window, EventMask::NO_EVENT, event(self.atoms._NET_WM_PING));
-                }
-                asked = true;
+        let windows: Vec<(Window, Vec<u32>)> = self.windows().into_iter().map(|w| (w, self.atoms_of(w, self.atoms.WM_PROTOCOLS)))
+            .filter(|(_, protocols)| protocols.contains(&self.atoms.WM_DELETE_WINDOW)).collect();
+        let answers = windows.iter().any(|(_, protocols)| protocols.contains(&self.atoms._NET_WM_PING));
+        self.unread = (!answers).then(|| Unread::before(windows.iter().filter_map(|(w, _)| self.pid_of(*w)).collect::<HashSet<_>>()));
+        for (window, protocols) in &windows {
+            let event = |what: Atom| ClientMessageEvent::new(32, *window, self.atoms.WM_PROTOCOLS, [what, self.time, *window, 0, 0]);
+            let _ = self.conn.send_event(false, *window, EventMask::NO_EVENT, event(self.atoms.WM_DELETE_WINDOW));
+            if protocols.contains(&self.atoms._NET_WM_PING) {
+                self.ponged = false;
+                let _ = self.conn.send_event(false, *window, EventMask::NO_EVENT, event(self.atoms._NET_WM_PING));
             }
         }
         let _ = self.conn.flush();
-        asked
+        !windows.is_empty()
     }
 
-    /// Whether the game has answered since it was asked to close, as far as it answers at all.
-    pub fn answers(&self) -> bool {
-        self.ponged
+    /// Whether the game has given a sign of life since it was asked to close, as far as that can be told. To be asked again and again.
+    pub fn answers(&mut self) -> bool {
+        self.ponged && !self.unread.as_mut().is_some_and(Unread::none_read)
     }
 
     pub fn screenshot(&mut self, path: &Path) -> Result<(), Fail> {
