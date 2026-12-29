@@ -7,7 +7,7 @@ tag=$1
 show() { printf '\n======== %s\n\n' "$1"; cat "${@:2}"; }
 crates=$(docker run --rm --init --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME="$PWD/build/cargo" -v "$PWD:$PWD:ro" -w "$PWD" \
     linux-pogue-build cargo tree --locked --offline -e normal --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu --prefix none -f '{p}|{l}' |
-    sed 's/ (\*)$//; s/ (proc-macro)//' | sort -u | grep -v -e '^$' -e '^linux-pogue ' -e '^pogue-overlay ')
+    sed 's/ (\*)$//; s/ (proc-macro)//' | sort -u | grep -v -e '^$' -e '^linux-pogue ' -e '^pogue-overlay ' -e '^pogue-controllers ' -e '^pogue-update ')
 [ -n "$crates" ]
 
 echo "What is in linux-pogue besides its own code, and the licences it comes under. linux-pogue is under the GNU General Public

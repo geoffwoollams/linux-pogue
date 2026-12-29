@@ -14,6 +14,7 @@ lzma-rust2 = { version = "0.22", default-features = false, features = ["std", "x
 png = "0.18"
 pogue-controllers = { path = "upstream/pogue-overlay/controllers" }
 pogue-overlay = { path = "upstream/pogue-overlay/core" }
+pogue-update = { path = "upstream/pogue-overlay/update" }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 x11rb = { version = "0.13.2", features = ["cursor", "randr", "render", "res", "resource_manager", "shape", "xinput", "xkb"] }
 

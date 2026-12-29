@@ -103,6 +103,9 @@ WAYLAND_DISPLAY=/nonexistent start -- wayland; until_ 15 has shown; is "one only
 kill $pid; ended
 
 # ---- files
+"$program" update now 2> /dev/null; is "update takes nothing else" 2 $?
+mkdir -p "$work/pogue/a/runtime"; cp "$program" "$work/pogue/a/runtime/linux-pogue"
+is "Pogue's own copy" "linux-pogue: this one belongs to Pogue, which updates it 1" "$("$work/pogue/a/runtime/linux-pogue" update 2>&1 | tr '\n' ' '; echo "${PIPESTATUS[0]}")"
 is "missing" missing "$(errs launch "$work/nothing")"
 head -c 300 "$game" > "$work/short"; is "not a program" not-a-program "$(errs info "$work/log")"
 chmod -x "$game"; is "not without being told" not-executable "$(errs launch "$game")"

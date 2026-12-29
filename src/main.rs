@@ -16,6 +16,11 @@ mod unread;
 use json::Json;
 use std::path::PathBuf;
 
+const VERSION: &str = match option_env!("LINUX_POGUE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 const USAGE: &str = "\
 linux-pogue runs Linux games.
 
@@ -36,6 +41,7 @@ linux-pogue runs Linux games.
       --windowed           asks the game for a window
       --set NAME=VALUE     a setting
   linux-pogue version
+  linux-pogue update                   gets the newest release and puts it in this one's place
 ";
 
 /// Why something couldn't be done: a code that never changes, and what it means in English.
@@ -142,7 +148,8 @@ fn act(args: Vec<String>) -> Result<bool, Problem> {
         }
     }
     match (command.as_str(), &paths[..]) {
-        ("version", []) => println!("{}", option_env!("LINUX_POGUE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))),
+        ("version", []) => println!("{VERSION}"),
+        ("update", []) if std::env::args_os().count() == 2 => std::process::exit(pogue_update::update("linux-pogue", VERSION)),
         ("settings", []) => print_settings(),
         ("controllers", []) => pads::print(),
         ("info", [path]) => info::print(path, icons.as_deref())?,

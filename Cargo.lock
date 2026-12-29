@@ -186,6 +186,7 @@ dependencies = [
  "png",
  "pogue-controllers",
  "pogue-overlay",
+ "pogue-update",
  "ruzstd",
  "x11rb",
 ]
@@ -258,6 +259,10 @@ dependencies = [
  "unicode-bidi",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "pogue-update"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
