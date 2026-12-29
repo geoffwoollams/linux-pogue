@@ -627,14 +627,18 @@ impl Desk {
 
     fn pads(&mut self, pads: &mut Pads) {
         let mut changed = pads.listen(self.overlay.has_input());
-        let (more, gone) = pads.read();
+        let (more, gone, elsewhere) = pads.read();
         changed.extend(more.into_iter().filter(|m| !changed.contains(m)).collect::<Vec<_>>());
         for number in gone {
             self.overlay.pad_removed(number);
         }
+        for number in elsewhere {
+            self.overlay.pad_elsewhere(number);
+        }
         for number in changed {
-            // a controller works the menu of the game that is in front
-            if !self.focus && !self.overlay.has_input() || !pads.counts(number) {
+            let for_menu = pads.for_menu(number);
+            // a controller works the menu of the game that is in front, and one that the game was given its menu wherever it is
+            if !self.focus && !pads.given && !self.overlay.has_input() || !pads.counts(number) {
                 continue;
             }
             let Some(pad) = pads.all.iter().find(|p| p.number == number) else { continue };
@@ -643,6 +647,9 @@ impl Desk {
                 self.overlay.set_pad_style(pad.style);
             }
             self.overlay.pad(number, buttons, x, y);
+            if for_menu {
+                if self.overlay.has_input() { self.overlay.close() } else { self.overlay.open() }
+            }
             // while it is the game that is played, nothing of ours changes
             self.dirty |= self.overlay.has_input();
         }
@@ -873,6 +880,7 @@ impl Desk {
         let focus = active.is_some() && (active == game || active == canvas) || self.gamescope && game.is_some() || self.holding;
         if focus != self.focus {
             self.focus = focus;
+            pads.front(focus);
             if let Some(game) = &self.game {
                 self.overlay.set_window_state(game.full, game.before.is_some(), focus);
                 self.dirty = true;

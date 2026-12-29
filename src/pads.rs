@@ -1,6 +1,7 @@
 //! Controllers, read as the kernel gives them (evdev), so that the menu can be opened and used with them. While it is
 //! open they are kept from the game: the kernel gives their events to this program alone (EVIOCGRAB).
 use crate::json::Json;
+use pogue_controllers::{Controllers, Home};
 use pogue_overlay::menu::PadStyle;
 use std::fs::File;
 use std::io::Read;
@@ -10,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const KEYS: usize = 0x300;
+/// The Xbox or PS button.
+const HOME: u16 = 0x13c;
 const FOLDER: &str = "/dev/input";
 /// How far a stick may be from its middle and still count as let go.
 const STILL: i32 = 9000;
@@ -20,6 +23,13 @@ const fn ask(number: u64, size: usize) -> u64 {
 
 fn get(file: &File, number: u64, data: &mut [u8]) -> bool {
     unsafe { libc::ioctl(file.as_raw_fd(), ask(number, data.len()) as _, data.as_mut_ptr()) >= 0 }
+}
+
+/// By the clock that the controllers' events have too.
+fn now() -> u64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
 }
 
 fn bit(bits: &[u8], n: usize) -> bool {
@@ -58,7 +68,6 @@ pub struct Pad {
     path: PathBuf,
     /// The number the overlay knows it by.
     pub number: u32,
-    pub guid: String,
     pub name: String,
     /// How its buttons are drawn.
     pub style: PadStyle,
@@ -69,6 +78,11 @@ pub struct Pad {
     hat: (i32, i32),
     /// Only this program gets its events.
     ours: bool,
+    /// It is for this game, not for another of Pogue's.
+    mine: bool,
+    /// Its Xbox or PS button, and whether that was pressed for the menu.
+    home: Home,
+    for_menu: bool,
     /// Something came from it.
     used: bool,
     /// The kernel keeps its sticks' movements back, and whether it can.
@@ -91,10 +105,12 @@ impl Pad {
         let name_text = String::from_utf8_lossy(&name).into_owned();
         let n = |i: usize| u16::from_ne_bytes([id[i * 2], id[i * 2 + 1]]);
         let mut pad = Pad {
-            guid: guid(n(0), &name, n(1), n(2), n(3)), style: style(&name_text), name: name_text, vendor: n(1), product: n(2),
-            path: path.into(), number: 0, keys: [0; KEYS / 8], sticks: [None; 4], hat: (0, 0), ours: false, used: false, quiet: false, can_be_quiet: true, file,
+            style: style(&name_text), name: name_text, vendor: n(1), product: n(2),
+            path: path.into(), number: 0, keys: [0; KEYS / 8], sticks: [None; 4], hat: (0, 0), ours: false, mine: true, home: Home::default(), for_menu: false, used: false, quiet: false, can_be_quiet: true, file,
         };
         pad.look();
+        unsafe { libc::ioctl(pad.file.as_raw_fd(), 0x4004_45a0, &libc::CLOCK_MONOTONIC) };
+        pad.home_changed(now());
         Some(pad)
     }
 
@@ -104,6 +120,16 @@ impl Pad {
         self.look_at_sticks();
         let hat = |n| Axis::of(&self.file, n).map_or(0, |a| a.value.signum());
         self.hat = (hat(0x10), hat(0x11));
+    }
+
+    /// After each change of a button: a short press of the Xbox or PS button, with nothing else held, is for the menu.
+    fn home_changed(&mut self, time: u64) {
+        let down = bit(&self.keys, HOME as usize);
+        let other = (0x120..KEYS).any(|key| key != HOME as usize && bit(&self.keys, key));
+        // where the right stick has axes of its own, these two are triggers
+        let trigger = || self.sticks[2].is_some() && [2, 5].iter().any(|&n| Axis::of(&self.file, n).is_some_and(|a| (a.value - a.least) as i64 * 4 > (a.most - a.least) as i64));
+        let others = other || self.hat != (0, 0) || trigger();
+        self.for_menu |= self.home.changed(down, others, time);
     }
 
     fn look_at_sticks(&mut self) {
@@ -142,6 +168,8 @@ impl Pad {
                 Err(e) => break e.kind() == std::io::ErrorKind::WouldBlock,
             };
             for event in data[..size].chunks_exact(SIZE) {
+                let of_time = |at: usize| libc::time_t::from_ne_bytes(event[at..at + size_of::<libc::time_t>()].try_into().unwrap()) as u64;
+                let time = of_time(0) * 1000 + of_time(size_of::<libc::time_t>()) / 1000;
                 let event = &event[SIZE - 8..];
                 let (kind, code) = (u16::from_ne_bytes([event[0], event[1]]), u16::from_ne_bytes([event[2], event[3]]));
                 let value = i32::from_ne_bytes(event[4..8].try_into().unwrap());
@@ -160,6 +188,9 @@ impl Pad {
                     }
                     (0, 3) => self.look(), // some were lost
                     _ => {}
+                }
+                if kind == 1 || kind == 3 && bit(&self.keys, HOME as usize) {
+                    self.home_changed(time);
                 }
             }
         };
@@ -208,20 +239,6 @@ fn style(name: &str) -> PadStyle {
     }
 }
 
-/// As SDL makes it for a device of the kernel's.
-fn guid(bus: u16, name: &[u8], vendor: u16, product: u16, version: u16) -> String {
-    let mut crc = 0u16;
-    for &byte in name {
-        let (mut part, mut r) = (0u16, crc as u8 ^ byte);
-        for _ in 0..8 {
-            part = (if (part as u8 ^ r) & 1 != 0 { 0xa001 } else { 0 }) ^ part >> 1;
-            r >>= 1;
-        }
-        crc = part ^ crc >> 8;
-    }
-    [bus, crc, vendor, 0, product, 0, version, 0].iter().flat_map(|n| n.to_le_bytes()).map(|b| format!("{b:02x}")).collect()
-}
-
 /// Which controllers the menu listens to.
 #[derive(Default, Clone)]
 pub struct Players {
@@ -231,12 +248,6 @@ pub struct Players {
 }
 
 impl Players {
-    fn has(&self, id: &str) -> bool {
-        // the model is enough: what else is in an id differs between the ways a controller is read
-        let model = |id: &str| Some((id.get(8..12)?.to_ascii_lowercase(), id.get(16..20)?.to_ascii_lowercase(), id.split_once('#').map_or("1", |p| p.1).to_string()));
-        !self.only || self.named.iter().any(|n| n == id || model(n).is_some_and(|m| Some(m) == model(id)))
-    }
-
     pub fn keyboard(&self) -> bool {
         !self.only || self.named.iter().any(|n| n == "keyboard")
     }
@@ -246,7 +257,10 @@ pub struct Pads {
     pub all: Vec<Pad>,
     watch: Option<File>,
     count: u32,
-    players: Players,
+    /// Whose each is: this game's if it was given it, or if it is the one that was used last.
+    whose: Controllers,
+    /// Only those the game was given are.
+    pub given: bool,
     /// When to look at the folder again: a device that is new can be opened only a moment later.
     again: Option<Instant>,
 }
@@ -261,8 +275,13 @@ impl Pads {
             let folder = std::ffi::CString::new(FOLDER).unwrap();
             unsafe { libc::inotify_add_watch(watch.as_raw_fd(), folder.as_ptr(), libc::IN_CREATE | libc::IN_ATTRIB) };
         }
-        let mut pads = Pads { all: vec![], watch, count: 0, players, again: None };
+        let whose = Controllers::new(None);
+        if players.only {
+            whose.give(Some(&players.named));
+        }
+        let mut pads = Pads { all: vec![], watch, count: 0, whose, given: players.only, again: None };
         pads.search();
+        pads.look_whose();
         pads
     }
 
@@ -278,14 +297,40 @@ impl Pads {
                 self.all.push(pad);
             }
         }
+        self.tell_plugged();
+    }
+
+    fn tell_plugged(&self) {
+        self.whose.plugged(&self.all.iter().map(|p| &p.path).collect::<Vec<_>>());
+    }
+
+    /// Whose each is now. Returns those that are another game's from now on, and those that are this one's again.
+    fn look_whose(&mut self) -> (Vec<u32>, Vec<u32>) {
+        let (mut lost, mut back) = (vec![], vec![]);
+        for pad in &mut self.all {
+            let mine = self.whose.mine(&pad.path);
+            if pad.mine != mine {
+                pad.mine = mine;
+                (pad.home, pad.for_menu) = (Home::default(), false);
+                pad.home_changed(now());
+                if mine { &mut back } else { &mut lost }.push(pad.number);
+            }
+        }
+        (lost, back)
+    }
+
+    /// Whether the game's window is in front.
+    pub fn front(&self, front: bool) {
+        self.whose.window(Some(front));
     }
 
     pub fn files(&self) -> Vec<RawFd> {
-        self.all.iter().map(|p| p.file.as_raw_fd()).chain(self.watch.as_ref().map(|w| w.as_raw_fd())).collect()
+        self.all.iter().map(|p| p.file.as_raw_fd()).chain(self.watch.as_ref().map(|w| w.as_raw_fd())).chain(self.whose.fd()).collect()
     }
 
-    /// Reads what there is: the numbers of controllers that changed, and of those that went.
-    pub fn read(&mut self) -> (Vec<u32>, Vec<u32>) {
+    /// Reads what there is: the numbers of controllers that changed, of those that went, and of those another game has now.
+    pub fn read(&mut self) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+        let mut news = self.whose.changed();
         let mut names = [0u8; 4096];
         while self.watch.as_mut().is_some_and(|w| w.read(&mut names).is_ok_and(|n| n > 0)) {
             self.again = Some(Instant::now() + Duration::from_millis(200));
@@ -295,6 +340,7 @@ impl Pads {
             let before = self.count;
             self.search();
             changed.extend(before + 1..=self.count);
+            news |= self.count > before;
         }
         self.all.retain_mut(|pad| {
             let (there, news) = pad.read();
@@ -305,7 +351,19 @@ impl Pads {
             }
             there
         });
-        (changed, gone)
+        let (mut lost, mut back) = (vec![], vec![]);
+        if news || !gone.is_empty() {
+            self.tell_plugged();
+            (lost, back) = self.look_whose();
+        }
+        back.retain(|n| !changed.contains(n));
+        changed.extend(back);
+        (changed, gone, lost)
+    }
+
+    /// Whether its Xbox or PS button was pressed for the menu since this was last asked.
+    pub fn for_menu(&mut self, number: u32) -> bool {
+        self.all.iter_mut().find(|p| p.number == number).is_some_and(|p| std::mem::take(&mut p.for_menu))
     }
 
     pub fn next(&self) -> Option<Instant> {
@@ -316,14 +374,7 @@ impl Pads {
     pub fn counts(&self, number: u32) -> bool {
         let Some(at) = self.all.iter().position(|p| p.number == number) else { return false };
         let steams = self.all.iter().any(Pad::is_steams);
-        (!steams || self.all[at].is_steams()) && (!self.players.only || self.players.has(&self.ids()[at]))
-    }
-
-    fn ids(&self) -> Vec<String> {
-        self.all.iter().enumerate().map(|(i, pad)| {
-            let same = self.all[..i].iter().filter(|p| p.guid == pad.guid).count();
-            if same == 0 { pad.guid.clone() } else { format!("{}#{}", pad.guid, same + 1) }
-        }).collect()
+        (!steams || self.all[at].is_steams()) && self.all[at].mine
     }
 
     /// Whether the menu is open, and so listens to sticks. Returns those that weren't listened to until now.
@@ -346,10 +397,9 @@ impl Pads {
     /// Keep them from the game, or give them back. Either happens only once nothing is held on one, or the game would take
     /// a button for held until it is pressed again. Returns whether some are still to change.
     pub fn keep(&mut self, ours: bool) -> bool {
-        let numbers: Vec<bool> = self.all.iter().map(|p| !self.players.only || self.counts(p.number)).collect();
         let mut waiting = false;
-        for (pad, counts) in self.all.iter_mut().zip(numbers) {
-            let ours = ours && counts;
+        for pad in &mut self.all {
+            let ours = ours && pad.mine;
             if pad.ours != ours {
                 if pad.quiet {
                     pad.look_at_sticks(); // nothing has told of them
@@ -368,26 +418,13 @@ impl Pads {
 
 pub fn print() {
     let pads = Pads::new(Players::default());
-    let all = pads.ids().into_iter().zip(&pads.all).map(|(id, pad)| Json::Object(vec![("id", id.into()), ("name", pad.name.as_str().into())]));
-    Json::List(all.collect()).print();
+    let all = pads.all.iter().filter_map(|pad| Some((pads.whose.id(&pad.path)?, pad)));
+    Json::List(all.map(|(id, pad)| Json::Object(vec![("id", id.into()), ("name", pad.name.as_str().into())])).collect()).print();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ids() {
-        // what SDL 3 says for a wired Xbox 360 controller
-        let id = guid(3, b"Microsoft X-Box 360 pad", 0x45e, 0x28e, 0x110);
-        assert_eq!((&id[..4], &id[8..]), ("0300", "5e0400008e02000010010000"));
-        let players = |named: &[&str], only| Players { named: named.iter().map(|n| n.to_string()).collect(), only };
-        assert!(players(&[], false).has(&id) && players(&[], false).keyboard());
-        assert!(!players(&[], true).has(&id) && !players(&["x"], true).keyboard());
-        assert!(players(&["030000005e0400008e02000099996800"], true).has(&id), "read another way");
-        assert!(!players(&["030000005e0400008e02000010010000#2"], true).has(&id));
-        assert!(players(&["keyboard"], true).keyboard());
-    }
 
     #[test]
     fn styles() {

@@ -184,6 +184,7 @@ dependencies = [
  "libc",
  "lzma-rust2",
  "png",
+ "pogue-controllers",
  "pogue-overlay",
  "ruzstd",
  "x11rb",
@@ -242,6 +243,10 @@ dependencies = [
  "flate2",
  "miniz_oxide 0.8.9",
 ]
+
+[[package]]
+name = "pogue-controllers"
+version = "0.1.0"
 
 [[package]]
 name = "pogue-overlay"

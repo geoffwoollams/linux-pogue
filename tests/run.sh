@@ -168,5 +168,16 @@ else
     echo "no /dev/fuse here"
 fi
 
+# ---- several copies side by side: each made-up controller (pads.c) is for one of them
+if ! command -v cc > /dev/null || ! command -v python3 > /dev/null || ! unshare --map-current-user --keep-caps -m true 2> /dev/null; then
+    echo "no C compiler, python3 or namespaces here: whose the controllers are isn't tested"
+else
+    cc -shared -fPIC -O1 -o "$work/pads.so" "$(dirname "$0")/pads.c"; mkdir "$work/players"
+    unshare --map-current-user --keep-caps -m sh -c 'mount -t tmpfs none /dev/input && exec "$@"' - \
+        python3 -I "$(dirname "$0")/players.py" "$program" "$game" "$work/players" "$work/pads.so" > "$said" 2>&1
+    grep '^FAILED' "$said"; read -r good wrong <<< "$(grep '^[0-9]* [0-9]*$' "$said" || echo "0 1")"
+    count=$((count + good + wrong)) failed=$((failed + wrong))
+fi
+
 echo "$count checks, $failed failed"
 [ $failed = 0 ]
