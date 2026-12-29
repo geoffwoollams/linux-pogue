@@ -39,6 +39,10 @@ impl Unread {
     /// Whether none of them has read anything at any look since, and nothing is at work on a disk. Only connections on which the
     /// question came count.
     pub fn none_read(&mut self) -> bool {
+        self.none_read_with(moved)
+    }
+
+    fn none_read_with(&mut self, moved: impl FnOnce() -> u64) -> bool {
         if self.next <= Instant::now() {
             self.next = Instant::now() + EVERY;
             for (program, least) in &mut self.programs {
@@ -132,8 +136,10 @@ mod tests {
         assert!(!asked.none_read(), "too early to say");
         served.write_all(&[0; 32]).unwrap();
         let look = |asked: &mut Unread| {
+            // (other tests' programs move something meanwhile)
+            let disk = asked.disk;
             asked.next = Instant::now();
-            asked.none_read()
+            asked.none_read_with(|| disk)
         };
         assert!(look(&mut asked) && look(&mut asked));
         served.write_all(&[0; 32]).unwrap();
