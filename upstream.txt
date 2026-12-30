@@ -1,6 +1,6 @@
 # Whose source is in upstream/, which is built from as it is: a name, where from, and the commit. Under each is what was left
 # out of it, in .gitignore's way of writing: what isn't built.
-pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git e480eb7bfd4853994d890075de1c5525eb14f6a3
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 4e00c8b298514c61ebafe437fe4c4ddeddf2308a
     /.github/
     /CMakeLists.txt
     /core/examples/
