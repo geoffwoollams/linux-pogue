@@ -9,7 +9,12 @@ tag=$1 out=dist/$1
 [ "$(git describe --tags --always --dirty)" = "$tag" ] || { echo "not a clean checkout of $tag" >&2; exit 1; }
 [ -x upstream/pogue-overlay/update/release_deltas.py ] || { echo "upstream/pogue-overlay is too old: it has no update/release_deltas.py" >&2; exit 1; }
 upstream/pogue-overlay/update/release_deltas.py --check || exit 1
+# (with its symbols first: the released build then writes over it)
+[ -n "${NO_UNSTRIPPED:-}" ] || scripts/build.sh --symbols $([ -n "$arm64" ] || echo --x86_64)
 scripts/build.sh --test $([ -n "$arm64" ] || echo --x86_64)
+# for resolving crash reports later
+scripts/keep-unstripped.sh "$tag" build/symbols/linux-pogue=linux-pogue=dist/linux-pogue \
+    ${arm64:+build/symbols/aarch64/linux-pogue=aarch64/linux-pogue=dist/aarch64/linux-pogue}
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 mkdir -p "$out" "$work/linux-pogue" "$work/source"

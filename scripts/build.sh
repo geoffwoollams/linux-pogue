@@ -1,16 +1,18 @@
 #!/bin/bash
 # Build dist/linux-pogue (x86-64) and dist/aarch64/linux-pogue (ARM64) in a container (docker/), so they run on glibc 2.35 and later.
 # The source is all here (upstream.txt): only the container's own packages are downloaded, once.
-# usage: scripts/build.sh [--x86_64 | --aarch64] [--test]    --test runs the tests in the container too
+# usage: scripts/build.sh [--x86_64 | --aarch64] [--test] [--symbols]    --test runs the tests in the container too
+#   --symbols builds build/symbols/linux-pogue instead, not stripped, for release.sh to keep
 # JOBS=4 for a computer that is busy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-machines='x86_64 aarch64' test=
+machines='x86_64 aarch64' test= symbols=
 for option; do
     case $option in
         --x86_64 | --aarch64) machines=${option#--} ;;
         --test) test=1 ;;
-        *) sed -n 2,5p "$0" >&2; exit 2 ;;
+        --symbols) symbols=1 ;;
+        *) sed -n 2,6p "$0" >&2; exit 2 ;;
     esac
 done
 jobs=${JOBS:-$(nproc)}
@@ -22,15 +24,16 @@ fi
 printf '[source.crates-io]\nreplace-with = "upstream"\n[source.upstream]\ndirectory = "%s"\n' "$PWD/upstream/crates" > build/cargo/config.toml
 inside() {
     docker run --rm --init --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME="$PWD/build/cargo" -e CARGO_NET_OFFLINE=true \
-        -e CARGO_BUILD_JOBS="$jobs" -e CARGO_TARGET_DIR="$PWD/build/target" -e RUSTFLAGS="--remap-path-prefix=$PWD/=" -e LINUX_POGUE_VERSION="$version" -e SLOWER="${SLOWER:-1}" \
+        -e CARGO_BUILD_JOBS="$jobs" -e CARGO_TARGET_DIR="$PWD/build/target" -e RUSTFLAGS="--remap-path-prefix=$PWD/=" -e LINUX_POGUE_VERSION="$version" ${symbols:+-e CARGO_PROFILE_RELEASE_STRIP=false} -e SLOWER="${SLOWER:-1}" \
         -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64-static \
         -v "$PWD:$PWD" -v "$PWD/upstream:$PWD/upstream:ro" -w "$PWD" linux-pogue-build bash -euo pipefail -c "$1"
 }
 for machine in $machines; do
     target=$machine-unknown-linux-gnu program=dist/linux-pogue
     [ "$machine" = x86_64 ] || program=dist/$machine/linux-pogue
+    [ -z "$symbols" ] || program=build/symbols/${program#dist/}
     mkdir -p "$(dirname "$program")"
-    inside "nice cargo build --locked --release --target $target --bins ${test:+--examples}
+    inside "nice cargo build --locked --release --target $target --bins ${test:+--examples} ${symbols:+--examples}
     cp build/target/$target/release/linux-pogue $program
     ${test:+nice cargo test --locked --release --target $target; tests/run.sh $program build/target/$target/release/examples/game}"
     ls -l "$program"
