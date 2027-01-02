@@ -12,4 +12,5 @@
 #
 # ---- entries
 
-runtime linux-pogue2 151be6c45d8ac68eb567d7d77c793b35266d524177fd328183191e0d7a9b062e 0 https://github.com/geoffwoollams/linux-pogue/releases/download/linux-pogue2/linux-pogue-x86_64.tar.xz
+runtime linux-pogue3 1ef6779a5314acfb525a8540d31504977db9eaa7ac9716b9eac81d017ff54185 0 https://github.com/geoffwoollams/linux-pogue/releases/download/linux-pogue3/linux-pogue-x86_64.tar.xz
+#contents 1ef6779a5314acfb525a8540d31504977db9eaa7ac9716b9eac81d017ff54185 a67a5e5e66f5ff08134a0d55d3fb29e94706ef91ba9610b60097884a7d74a8f0
