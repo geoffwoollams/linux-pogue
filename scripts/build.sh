@@ -2,7 +2,7 @@
 # Build dist/linux-pogue (x86-64) and dist/aarch64/linux-pogue (ARM64) in a container (docker/), so they run on glibc 2.35 and later.
 # The source is all here (upstream.txt): only the container's own packages are downloaded, once.
 # usage: scripts/build.sh [--x86_64 | --aarch64] [--test] [--symbols]    --test runs the tests in the container too
-#   --symbols builds build/symbols/linux-pogue instead, not stripped, for release.sh to keep
+#   --symbols also leaves the program in build/symbols/ as it was before stripping, for release.sh to keep
 # JOBS=4 for a computer that is busy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -31,10 +31,11 @@ inside() {
 for machine in $machines; do
     target=$machine-unknown-linux-gnu program=dist/linux-pogue
     [ "$machine" = x86_64 ] || program=dist/$machine/linux-pogue
-    [ -z "$symbols" ] || program=build/symbols/${program#dist/}
-    mkdir -p "$(dirname "$program")"
+    unstripped=${symbols:+build/symbols/${program#dist/}}
+    mkdir -p "$(dirname "$program")" "$(dirname "${unstripped:-$program}")"
     inside "nice cargo build --locked --release --target $target --bins ${test:+--examples} ${symbols:+--examples}
-    cp build/target/$target/release/linux-pogue $program
+    cp build/target/$target/release/linux-pogue ${unstripped:-$program}
+    ${symbols:+$machine-linux-gnu-strip -o $program $unstripped}
     ${test:+nice cargo test --locked --release --target $target; tests/run.sh $program build/target/$target/release/examples/game}"
     ls -l "$program"
 done
